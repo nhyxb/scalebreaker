@@ -1,6 +1,6 @@
 [gd_scene format=3]
 
-[ext_resource type="PackedScene" path="res://assets/characters/kawaii.glb" id="Model"]
+[ext_resource type="PackedScene" path="res://scenes/kawaii_driver.tscn" id="Model"]
 [ext_resource type="Script" path="res://prototypes/giant_turn/giant_turn_visual.gd" id="Visual"]
 
 [sub_resource type="CapsuleShape3D" id="Capsule"]

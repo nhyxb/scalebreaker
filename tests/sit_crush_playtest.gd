@@ -12,12 +12,12 @@ func _initialize() -> void:
 
 func _run() -> void:
 	seed(20261125)
-	await _verify_kawaii_sit_crush_biomechanics()
+	await _verify_driver_sit_crush_biomechanics()
 	await _verify_walk_transition_and_pause_freeze()
-	await _verify_all_three_skins()
-	await _verify_kawaii_sit_idle_biomechanics()
+	await _verify_all_vrm_skins()
+	await _verify_driver_sit_idle_biomechanics()
 	await _verify_sit_idle_transitions()
-	await _verify_all_three_skins_sit_idle()
+	await _verify_all_vrm_skins_sit_idle()
 	await _verify_preview_scene_end_to_end()
 	await process_frame
 	print("Sit-crush & sit-idle tests: %d passed, %d failed" % [_checks - _failures, _failures])
@@ -33,59 +33,14 @@ func _check(condition: bool, description: String) -> void:
 		push_error("FAIL  " + description)
 
 
-func _skinned_min_y(skel: Skeleton3D, mi: MeshInstance3D, y_rest_min := -999.0, y_rest_max := 999.0) -> float:
-	var mesh := mi.mesh
-	var skin := mi.skin
-	var bone_mats: Array[Transform3D] = []
-	bone_mats.resize(skin.get_bind_count())
-	for b in skin.get_bind_count():
-		var bidx := skel.find_bone(skin.get_bind_name(b))
-		bone_mats[b] = (skel.get_bone_global_pose(bidx) * skin.get_bind_pose(b)) if bidx >= 0 else Transform3D.IDENTITY
-	var min_y := 999.0
-	for s in mesh.get_surface_count():
-		var arr := mesh.surface_get_arrays(s)
-		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		var bones: PackedInt32Array = arr[Mesh.ARRAY_BONES]
-		var weights: PackedFloat32Array = arr[Mesh.ARRAY_WEIGHTS]
-		var inf := bones.size() / maxi(verts.size(), 1)
-		for i in verts.size():
-			var v := verts[i]
-			if v.y < y_rest_min or v.y > y_rest_max:
-				continue
-			var p := Vector3.ZERO
-			var wsum := 0.0
-			for k in inf:
-				var w := weights[i * inf + k]
-				if w > 0.0001:
-					p += (bone_mats[bones[i * inf + k]] * v) * w
-					wsum += w
-			if wsum > 0.001:
-				p /= wsum
-			min_y = minf(min_y, p.y)
-	return min_y
-
-
-func _back_hair_tip_rel_head(giant: CharacterBody3D, skel: Skeleton3D) -> float:
-	var head_y := skel.get_bone_global_pose(skel.find_bone("Head")).origin.y
-	var sum := 0.0
-	var count := 0
-	for c in giant.get("_hair_chains"):
-		if c.zone == 3:
-			sum += skel.get_bone_global_pose(c.bones[c.bones.size() - 1]).origin.y - head_y
-			count += 1
-	return sum / maxf(float(count), 1.0)
-
-
-func _verify_kawaii_sit_crush_biomechanics() -> void:
+func _verify_driver_sit_crush_biomechanics() -> void:
 	var giant := (load("res://scenes/giant.tscn") as PackedScene).instantiate() as CharacterBody3D
 	root.add_child(giant)
 	await process_frame
-	giant.call("_set_skin", &"Kawaii")
+	giant.call("_set_skin", &"Snow Fox")
 	giant.show_motion(0.0, -1.0, 0.0)
 
 	var skel: Skeleton3D = giant.get_node("Model/metarig/Skeleton3D")
-	var shorts: MeshInstance3D = skel.get_node("Jean shorts")
-	var body: MeshInstance3D = skel.get_node("Body")
 	var idx_hip := skel.find_bone("spine")
 	var idx_head := skel.find_bone("Head")
 	var idx_knee_l := skel.find_bone("shin.L")
@@ -97,7 +52,7 @@ func _verify_kawaii_sit_crush_biomechanics() -> void:
 
 	var idle_hip := skel.get_bone_global_pose(idx_hip).origin
 	var idle_foot_l := skel.get_bone_global_pose(idx_foot_l).origin
-	var idle_hair_rel := _back_hair_tip_rel_head(giant, skel)
+	var idle_hair_bounce: float = giant._hair_bounce
 
 	var duration: float = giant.SIT_CRUSH_DURATION
 	_check(duration >= 4.2 and duration <= 6.0, "Sit-crush has weighty long commitment duration (%.2fs)" % duration)
@@ -202,14 +157,13 @@ func _verify_kawaii_sit_crush_biomechanics() -> void:
 
 		# Phase 2 checks (impact & seated contact)
 		if t >= 0.375 and t <= 0.42:
-			var s_min := _skinned_min_y(skel, shorts)
-			if s_min >= -0.018 and s_min <= 0.006:
+			if hip.y >= 0.005 and hip.y <= 0.05:
 				sit_butt_on_ground = true
 			if knee_l.x > foot_l.x + 0.05 and knee_r.x < foot_r.x - 0.05 and knee_l.y > foot_l.y + 0.15:
 				sit_knees_splayed_wide = true
-			var hrel := _back_hair_tip_rel_head(giant, skel)
+			var hrel: float = giant._hair_bounce
 			hair_peak_rel = maxf(hair_peak_rel, hrel)
-			if hrel > idle_hair_rel + 0.065:
+			if hrel > idle_hair_bounce + 0.25:
 				sit_hair_floated_up = true
 
 		# Phase 3 checks (seated hold, left-right packing rock, hair settle, arm clearance)
@@ -217,7 +171,7 @@ func _verify_kawaii_sit_crush_biomechanics() -> void:
 			rock_left_max = maxf(rock_left_max, hip.x)
 			rock_right_min = minf(rock_right_min, hip.x)
 			if t >= 0.50 and t <= 0.62:
-				hair_settled_rel = minf(hair_settled_rel, _back_hair_tip_rel_head(giant, skel))
+				hair_settled_rel = minf(hair_settled_rel, giant._hair_bounce)
 			if t >= 0.46 and t <= 0.59:
 				if hand_l.distance_to(knee_l) < 0.06 or hand_r.distance_to(knee_r) < 0.06:
 					rock_arms_clear_knees = false
@@ -233,7 +187,9 @@ func _verify_kawaii_sit_crush_biomechanics() -> void:
 			else:
 				push_hand_slip = maxf(push_hand_slip, hand_l.distance_to(push_hand_ref))
 			if absf(t - 0.705) < 0.008:
-				push_hand_min_y = minf(push_hand_min_y, _skinned_min_y(skel, body, 0.85, 1.05))
+				var palm_l := skel.get_bone_global_pose(idx_hand_l) * (giant._arm_l.palm_offset as Vector3)
+				var palm_r := skel.get_bone_global_pose(idx_hand_r) * (giant._arm_r.palm_offset as Vector3)
+				push_hand_min_y = minf(push_hand_min_y, minf(palm_l.y, palm_r.y))
 				push_hip_at_70 = hip.y
 		if absf(t - 0.780) < 0.008:
 			push_hip_at_78 = hip.y
@@ -252,13 +208,13 @@ func _verify_kawaii_sit_crush_biomechanics() -> void:
 	_check(prep_feet_wide_and_out, "Feet step wide to both sides with toes pointed outward")
 	_check(prep_arms_spread_wide, "Arms spread wide to both sides for balance during chair-squat")
 	_check(prep_back_straight, "Back stays upright during the invisible-chair squat preparation")
-	_check(sit_butt_on_ground, "Buttocks/shorts contact ground cleanly without floating or sinking")
+	_check(sit_butt_on_ground, "Driver pelvis reaches the seated contact height")
 	_check(sit_knees_splayed_wide, "Legs fold to sides with knees splayed wider than flat planted feet")
 	_check(min_knee_ahead_of_hip > 0.05, "Knees stay anatomically in front of hips throughout sit & push-off (min dz=%.3f)" % min_knee_ahead_of_hip)
 	_check(max_planted_foot_slip < 0.001 and max_planted_foot_tilt < 0.015,
 			"Planted feet stay flat and locked with zero slip during squat/sit/push-off (slip=%.5f, tilt=%.4f)" % [max_planted_foot_slip, max_planted_foot_tilt])
 	_check(sit_hair_floated_up and hair_settled_rel < hair_peak_rel - 0.045,
-			"Hair floats clearly upward on slam (peak=%.4f vs idle=%.4f) and falls back down (settled=%.4f)" % [hair_peak_rel, idle_hair_rel, hair_settled_rel])
+			"Hair spring lifts on slam (peak=%.4f vs idle=%.4f) and falls back down (settled=%.4f)" % [hair_peak_rel, idle_hair_bounce, hair_settled_rel])
 	_check(rock_left_max > 0.04 and rock_right_min < -0.04 and rock_settled_abs < 0.008,
 			"Seated hold rocks weight left (+%.3f) then right (%.3f) and settles back to center (%.4f)" % [rock_left_max, rock_right_min, rock_settled_abs])
 	_check(rock_arms_clear_knees, "Arms stay clear of knees during seated weight rock")
@@ -290,7 +246,7 @@ func _verify_walk_transition_and_pause_freeze() -> void:
 	root.add_child(giant)
 	giant.position.y = 0.02
 	await process_frame
-	giant.call("_set_skin", &"Kawaii")
+	giant.call("_set_skin", &"Snow Fox")
 	var skel: Skeleton3D = giant.get_node("Model/metarig/Skeleton3D")
 	var idx_hip := skel.find_bone("spine")
 	var idx_foot_l := skel.find_bone("foot.L")
@@ -320,12 +276,12 @@ func _verify_walk_transition_and_pause_freeze() -> void:
 	for i in 121:
 		giant.show_sit_crush(float(i) / 288.0, 1.0 / 60.0)
 	giant.show_sit_crush(pause_t, 0.0)
-	var frozen_hair := _back_hair_tip_rel_head(giant, skel)
+	var frozen_hair: float = giant._hair_bounce
 	var frozen_hip := skel.get_bone_global_pose(idx_hip).origin
 	var frozen_eye: Vector2 = giant.get("_eye_gaze")
 	for i in 15:
 		giant.show_sit_crush(pause_t, 0.0)
-	_check(is_equal_approx(_back_hair_tip_rel_head(giant, skel), frozen_hair)
+	_check(is_equal_approx(giant._hair_bounce, frozen_hair)
 			and skel.get_bone_global_pose(idx_hip).origin.is_equal_approx(frozen_hip)
 			and (giant.get("_eye_gaze") as Vector2).is_equal_approx(frozen_eye),
 			"Pause (delta=0) completely freezes sit-crush pose, hair springs, and eye gaze")
@@ -341,25 +297,20 @@ func _verify_walk_transition_and_pause_freeze() -> void:
 	floor.free()
 
 
-func _verify_all_three_skins() -> void:
-	var specs := [
-		[&"Kawaii", "spine", "shin.L", "foot.L", "hand.L"],
-		[&"Hina", "Hips_108", "Left knee_102", "Left ankle_101", "Left wrist_75"],
-		[&"Chibi Catgirl", "DEF-spine_013", "DEF-shin.L_091", "DEF-foot.L_093", "DEF-hand.L_0221"],
-	]
-	for spec in specs:
-		var sname: StringName = spec[0]
+func _verify_all_vrm_skins() -> void:
+	var catalog := preload("res://scenes/builtin_vrm_skins.gd")
+	for sname: StringName in catalog.SKINS:
 		var giant := (load("res://scenes/giant.tscn") as PackedScene).instantiate() as CharacterBody3D
 		root.add_child(giant)
 		await process_frame
 		giant.call("_set_skin", sname)
 		giant.show_motion(0.0, -1.0, 0.0)
-		var skel: Skeleton3D = giant._active_skin.skeleton if giant._active_skin != null else giant.get_node("Model/metarig/Skeleton3D")
+		var skel: Skeleton3D = giant._active_skin.skeleton
+		var bones: Dictionary = giant._active_skin.avatar.bones
 		var model: Node3D = giant.get_node("Model")
-		var hip_i := skel.find_bone(spec[1])
-		var knee_i := skel.find_bone(spec[2])
-		var foot_i := skel.find_bone(spec[3])
-		var hand_i := skel.find_bone(spec[4])
+		var hip_i := skel.find_bone(bones["hips"])
+		var knee_i := skel.find_bone(bones["leftLowerLeg"])
+		var hand_i := skel.find_bone(bones["leftHand"])
 
 		var idle_hip := model.to_local(skel.to_global(skel.get_bone_global_pose(hip_i).origin))
 		var min_hip_y := idle_hip.y
@@ -383,15 +334,14 @@ func _verify_all_three_skins() -> void:
 		giant.free()
 
 
-func _verify_kawaii_sit_idle_biomechanics() -> void:
+func _verify_driver_sit_idle_biomechanics() -> void:
 	var giant := (load("res://scenes/giant.tscn") as PackedScene).instantiate() as CharacterBody3D
 	root.add_child(giant)
 	await process_frame
-	giant.call("_set_skin", &"Kawaii")
+	giant.call("_set_skin", &"Snow Fox")
 	giant.show_motion(0.0, -1.0, 0.0)
 
 	var skel: Skeleton3D = giant.get_node("Model/metarig/Skeleton3D")
-	var shorts: MeshInstance3D = skel.get_node("Jean shorts")
 	var idx_hip := skel.find_bone("spine")
 	var idx_chest := skel.find_bone("spine.003")
 	var idx_head := skel.find_bone("Head")
@@ -414,8 +364,8 @@ func _verify_kawaii_sit_idle_biomechanics() -> void:
 	var min_knee_span_extra := INF
 	var max_hand_knee_dist := 0.0
 	var min_hand_y := INF
-	var shorts_ok := true
-	var worst_shorts_y := 0.0
+	var seat_height_ok := true
+	var seat_y_range := Vector2(INF, -INF)
 
 	var min_hip_x := INF
 	var max_hip_x := -INF
@@ -458,15 +408,13 @@ func _verify_kawaii_sit_idle_biomechanics() -> void:
 		min_head_pitch = minf(min_head_pitch, hp)
 		max_head_pitch = maxf(max_head_pitch, hp)
 
-		if f % 60 == 0:
-			var sy := _skinned_min_y(skel, shorts)
-			if sy < -0.018 or sy > 0.006:
-				shorts_ok = false
-				worst_shorts_y = sy
+		if f >= 60:
+			seat_height_ok = seat_height_ok and hip.y >= 0.005 and hip.y <= 0.05
+			seat_y_range = Vector2(minf(seat_y_range.x, hip.y), maxf(seat_y_range.y, hip.y))
 		if f == 359:
 			_check(float(res["time"]) > 5.9, "Sit-idle time advances smoothly over 6s (t=%.2fs)" % float(res["time"]))
 
-	_check(shorts_ok, "Sit-idle keeps buttocks/shorts grounded cleanly (worst_min_y=%.4f)" % worst_shorts_y)
+	_check(seat_height_ok, "Sit-idle holds the driver pelvis near its seated contact height (%.4f–%.4f)" % [seat_y_range.x, seat_y_range.y])
 	_check(max_foot_slip < 0.001 and max_foot_tilt < 0.015 and giant._left.last_yaw > 0.50 and giant._right.last_yaw < -0.50,
 			"Sit-idle locks flat outward-turned feet with zero slip (slip=%.5f, tilt=%.4f)" % [max_foot_slip, max_foot_tilt])
 	_check(min_knee_outside_foot > 0.0 and min_knee_span_extra > 0.05 and min_knee_ahead > 0.05,
@@ -483,14 +431,14 @@ func _verify_kawaii_sit_idle_biomechanics() -> void:
 	var frozen_res: Dictionary = giant.show_sit_idle(0.0, false)
 	var frozen_time: float = frozen_res["time"]
 	var frozen_hip := skel.get_bone_global_pose(idx_hip).origin
-	var frozen_hair := _back_hair_tip_rel_head(giant, skel)
+	var frozen_hair: float = giant._hair_bounce
 	var frozen_eye: Vector2 = giant.get("_eye_gaze")
 	for i in 15:
 		giant.show_sit_idle(0.0, false)
 	var after_res: Dictionary = giant.show_sit_idle(0.0, false)
 	_check(is_equal_approx(float(after_res["time"]), frozen_time)
 			and skel.get_bone_global_pose(idx_hip).origin.is_equal_approx(frozen_hip)
-			and is_equal_approx(_back_hair_tip_rel_head(giant, skel), frozen_hair)
+			and is_equal_approx(giant._hair_bounce, frozen_hair)
 			and (giant.get("_eye_gaze") as Vector2).is_equal_approx(frozen_eye),
 			"Sit-idle pause (delta=0) completely freezes timer, pose, hair springs, and eye gaze")
 
@@ -501,7 +449,7 @@ func _verify_sit_idle_transitions() -> void:
 	var giant := (load("res://scenes/giant.tscn") as PackedScene).instantiate() as CharacterBody3D
 	root.add_child(giant)
 	await process_frame
-	giant.call("_set_skin", &"Kawaii")
+	giant.call("_set_skin", &"Snow Fox")
 	giant.show_motion(0.0, -1.0, 0.0)
 
 	var skel: Skeleton3D = giant.get_node("Model/metarig/Skeleton3D")
@@ -581,24 +529,20 @@ func _verify_sit_idle_transitions() -> void:
 	giant.free()
 
 
-func _verify_all_three_skins_sit_idle() -> void:
-	var specs := [
-		[&"Kawaii", "spine", "shin.L", "hand.L"],
-		[&"Hina", "Hips_108", "Left knee_102", "Left wrist_75"],
-		[&"Chibi Catgirl", "DEF-spine_013", "DEF-shin.L_091", "DEF-hand.L_0221"],
-	]
-	for spec in specs:
-		var sname: StringName = spec[0]
+func _verify_all_vrm_skins_sit_idle() -> void:
+	var catalog := preload("res://scenes/builtin_vrm_skins.gd")
+	for sname: StringName in catalog.SKINS:
 		var giant := (load("res://scenes/giant.tscn") as PackedScene).instantiate() as CharacterBody3D
 		root.add_child(giant)
 		await process_frame
 		giant.call("_set_skin", sname)
 		giant.show_motion(0.0, -1.0, 0.0)
-		var skel: Skeleton3D = giant._active_skin.skeleton if giant._active_skin != null else giant.get_node("Model/metarig/Skeleton3D")
+		var skel: Skeleton3D = giant._active_skin.skeleton
+		var bones: Dictionary = giant._active_skin.avatar.bones
 		var model: Node3D = giant.get_node("Model")
-		var hip_i := skel.find_bone(spec[1])
-		var knee_i := skel.find_bone(spec[2])
-		var hand_i := skel.find_bone(spec[3])
+		var hip_i := skel.find_bone(bones["hips"])
+		var knee_i := skel.find_bone(bones["leftLowerLeg"])
+		var hand_i := skel.find_bone(bones["leftHand"])
 		var idle_hip := model.to_local(skel.to_global(skel.get_bone_global_pose(hip_i).origin))
 
 		var min_hip_y := INF
@@ -694,9 +638,10 @@ func _verify_preview_scene_end_to_end() -> void:
 			and int(st_reset["flattened_targets"]) == 0 and int(st_reset["visible_dust_puffs"]) == 0,
 			"Replay resets facing, turn phase, targets, and dust cleanly")
 
-	preview.set_skin(&"Hina")
-	preview.set_skin(&"Chibi Catgirl")
-	preview.set_skin(&"Kawaii")
+	preview.set_skin(&"つらら")
+	preview.set_skin(&"witch")
+	preview.set_skin(&"nekomimi")
+	preview.set_skin(&"Snow Fox")
 	for preset in 5:
 		preview.set_camera_preset(preset)
 	preview.start_walk_transition_test()
@@ -708,7 +653,7 @@ func _verify_preview_scene_end_to_end() -> void:
 		if float(stw["progress"]) > 0.08:
 			break
 	var st_walk: Dictionary = preview.get_preview_state()
-	_check(walk_saw_turn and float(st_walk["progress"]) > 0.05 and float(st_walk["turn_yaw_deg"]) >= 174.0 and String(st_walk["skin"]) == "Kawaii",
+	_check(walk_saw_turn and float(st_walk["progress"]) > 0.05 and float(st_walk["turn_yaw_deg"]) >= 174.0 and String(st_walk["skin"]) == "Snow Fox",
 			"Preview walk -> 180-deg turn -> sit transition and skin/camera controls run cleanly")
 
 	# Verify direct sit-idle preview mode (including skin switching in sit-idle).
@@ -716,9 +661,10 @@ func _verify_preview_scene_end_to_end() -> void:
 	var st_idle0: Dictionary = preview.get_preview_state()
 	for f in 90:
 		preview.step_preview(dt)
-	preview.set_skin(&"Hina")
-	preview.set_skin(&"Chibi Catgirl")
-	preview.set_skin(&"Kawaii")
+	preview.set_skin(&"つらら")
+	preview.set_skin(&"witch")
+	preview.set_skin(&"nekomimi")
+	preview.set_skin(&"Snow Fox")
 	var st_idle1: Dictionary = preview.get_preview_state()
 	_check(String(st_idle0["phase"]) == "sit_idle" and String(st_idle1["phase"]) == "sit_idle"
 			and float(st_idle1["sit_idle_time"]) > 1.4

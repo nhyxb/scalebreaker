@@ -203,7 +203,7 @@ func _build_ground() -> void:
 func _build_giant() -> void:
 	giant = GIANT_SCENE.instantiate() as CharacterBody3D
 	add_child(giant)
-	giant.call("_set_skin", &"Kawaii")
+	giant.call("_set_skin", &"Snow Fox")
 	_ground_giant()
 	giant.show_motion(0.0, -1.0, 0.0)
 
@@ -422,7 +422,7 @@ func _build_ui() -> void:
 	info_row.add_child(_time_label)
 
 	_skin_label = Label.new()
-	_skin_label.text = "外观：Kawaii"
+	_skin_label.text = "外观：Snow Fox"
 	_skin_label.add_theme_color_override("font_color", Color("#8ad7c6"))
 	vbox.add_child(_skin_label)
 
@@ -460,7 +460,7 @@ func _build_ui() -> void:
 	var skin_row := HBoxContainer.new()
 	skin_row.add_theme_constant_override("separation", 6)
 	vbox.add_child(skin_row)
-	for entry in [[&"Kawaii", "1:Kawaii"], [&"Hina", "2:Hina"], [&"Chibi Catgirl", "3:Catgirl"], [&"Snow Fox", "4:SnowFox"]]:
+	for entry in [[&"Snow Fox", "1:Snow Fox"], [&"つらら", "2:つらら"], [&"witch", "3:witch"], [&"nekomimi", "4:nekomimi"]]:
 		var b := Button.new()
 		b.text = entry[1]
 		var sname: StringName = entry[0]
@@ -1032,13 +1032,13 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_C:
 				start_sit_cycle_preview(true)
 			KEY_1:
-				set_skin(&"Kawaii")
-			KEY_2:
-				set_skin(&"Hina")
-			KEY_3:
-				set_skin(&"Chibi Catgirl")
-			KEY_4:
 				set_skin(&"Snow Fox")
+			KEY_2:
+				set_skin(&"つらら")
+			KEY_3:
+				set_skin(&"witch")
+			KEY_4:
+				set_skin(&"nekomimi")
 			KEY_F1:
 				set_camera_preset(0)
 			KEY_F2:

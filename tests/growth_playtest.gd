@@ -1465,16 +1465,7 @@ func _first_person_camera_active() -> bool:
 		return human_model.visible and not giant.get_node("Model").visible \
 				and head != null and _head_part_shadow_only(head) and body != null and body.visible
 	var skin: Node3D = giant.get("_active_skin")
-	if skin != null:
-		return _alternate_skin_first_person(skin)
-	var skeleton: Skeleton3D = giant.get_node("Model/metarig/Skeleton3D")
-	var body: MeshInstance3D = skeleton.get_node("Body")
-	var original: Mesh = giant.get("_body_mesh_with_head")
-	return body.is_visible_in_tree() \
-			and skeleton.get_node("T-Shirt").is_visible_in_tree() \
-			and _head_part_shadow_only(skeleton.get_node("Hair")) \
-			and _head_part_shadow_only(skeleton.get_node("Eyes")) and body.mesh != original \
-			and (body.mesh as ArrayMesh).surface_get_array_index_len(0) < (original as ArrayMesh).surface_get_array_index_len(0)
+	return skin != null and _alternate_skin_first_person(skin)
 
 
 ## First person keeps the head in the shadow pass only: visible, but SHADOWS_ONLY.
@@ -1487,20 +1478,10 @@ func _alternate_skin_first_person(skin: Node3D) -> bool:
 	for attachment: MeshInstance3D in skin.head_parts:
 		if not _head_part_shadow_only(attachment):
 			return false
-	var body_visible := false
-	var head_removed := false
-	for body: MeshInstance3D in skin.body_meshes:
-		var original: ArrayMesh = skin.body_meshes[body]
-		if body.mesh != null and body.is_visible_in_tree():
-			body_visible = true
-			head_removed = head_removed or body.mesh.surface_get_array_index_len(0) < original.surface_get_array_index_len(0)
-	if skin.body_meshes.is_empty():
-		# Skins whose body mesh already stops at the neck (Snow Fox) need no cropped copy.
-		for mesh: MeshInstance3D in skin.meshes:
-			if not skin.head_parts.has(mesh) and mesh.is_visible_in_tree():
-				body_visible = true
-		return body_visible
-	return body_visible and head_removed
+	for mesh: MeshInstance3D in skin.meshes:
+		if mesh.is_visible_in_tree() and not skin.head_parts.has(mesh):
+			return not skin.head_parts.is_empty()
+	return false
 
 
 ## A random growth opening decides the stage before the height: a drawn human keeps the
@@ -1791,8 +1772,9 @@ func _giant_skins() -> void:
 	var drawn := {}
 	for giant in actors:
 		drawn[giant.skin_name] = true
-	_check(drawn.has(&"Kawaii") and drawn.has(&"Hina") and drawn.has(&"Chibi Catgirl"),
-			"Round startup independently draws all three giant skins")
+	var names := visual.BuiltinSkins.SKINS.keys()
+	_check(drawn.size() == names.size() and names.all(func(name): return drawn.has(name)),
+			"Round startup independently draws all four built-in VRM skins")
 	var player := _giant()
 	var state := visual._skin_rng.state
 	var skin: StringName = player.skin_name
@@ -1800,8 +1782,8 @@ func _giant_skins() -> void:
 	_check(visual._skin_rng.state == state and player.skin_name == skin,
 			"A giant keeps the same skin across a respawn")
 	_game.show_menu()
-	_check_retargeted_skin(&"Hina", "Left ankle_101", "Left toe_100", "Right ankle_105", "Right toe_104", "Right wrist_94")
-	_check_retargeted_skin(&"Chibi Catgirl", "DEF-foot.L_093", "DEF-toe.L_094", "DEF-foot.R_0118", "DEF-toe.R_0119", "DEF-hand.R_0338")
+	for skin_name: StringName in names:
+		_check_retargeted_skin(skin_name)
 
 
 func _distant_silhouettes() -> void:
@@ -1825,7 +1807,7 @@ func _distant_silhouettes() -> void:
 		_check(rival._silhouette_visible() and camera.far > 700.0
 				and camera.get_meta("district_draw_distance") == 120.0 and not player._silhouette_visible(),
 				"A 150 m rival can render beyond the regular clipping plane without extending city draw distance")
-		for skin: StringName in [&"Kawaii", &"Hina", &"Chibi Catgirl"]:
+		for skin: StringName in rival.BuiltinSkins.SKINS:
 			rival._set_skin(skin)
 			var meshes: Array[MeshInstance3D] = rival._active_skin_meshes()
 			var overlay := meshes[0].material_overlay as StandardMaterial3D
@@ -1866,20 +1848,20 @@ func _distant_silhouettes() -> void:
 			"Returning inside the original view restores the shorter rival's normal model")
 
 
-func _check_retargeted_skin(skin_name: StringName, ankle_name: String, toe_name: String,
-		right_ankle_name: String, right_toe_name: String, wrist_name: String) -> void:
+func _check_retargeted_skin(skin_name: StringName) -> void:
 	var giant := (load("res://scenes/giant.tscn") as PackedScene).instantiate() as CharacterBody3D
 	root.add_child(giant)
 	giant._set_skin(skin_name)
 	var skin: Node3D = giant.get("_active_skin")
 	var skeleton: Skeleton3D = skin.skeleton
-	var ankle := skeleton.find_bone(ankle_name)
-	var right_ankle := skeleton.find_bone(right_ankle_name)
-	var wrist := skeleton.find_bone(wrist_name)
+	var bones: Dictionary = skin.avatar.bones
+	var ankle := skeleton.find_bone(bones["leftFoot"])
+	var right_ankle := skeleton.find_bone(bones["rightFoot"])
+	var wrist := skeleton.find_bone(bones["rightHand"])
 	var to_giant := giant.global_transform.affine_inverse() * skeleton.global_transform
 	var max_pitch_delta := 0.0
 	var max_toe_bend := 0.0
-	for pair: Array in [[ankle, skeleton.find_bone(toe_name)], [right_ankle, skeleton.find_bone(right_toe_name)]]:
+	for pair: Array in [[ankle, skeleton.find_bone(bones["leftToes"])], [right_ankle, skeleton.find_bone(bones["rightToes"])]]:
 		var f_idx: int = pair[0]
 		var t_idx: int = pair[1]
 		var rest_dir := (to_giant * skeleton.get_bone_global_rest(t_idx).origin - to_giant * skeleton.get_bone_global_rest(f_idx).origin).normalized()
@@ -1896,11 +1878,6 @@ func _check_retargeted_skin(skin_name: StringName, ankle_name: String, toe_name:
 			"%s keeps both feet level in idle instead of pitching onto tiptoes" % skin_name)
 	giant.set_first_person(true)
 	_check(_alternate_skin_first_person(skin), "%s has a visible body and a hidden head in first person" % skin_name)
-	if skin_name == &"Chibi Catgirl":
-		var legs: MeshInstance3D = skeleton.get_node("Object_29")
-		var full_legs: ArrayMesh = skin.body_meshes[legs]
-		_check(legs.mesh != null and legs.mesh.surface_get_array_index_len(0) < full_legs.surface_get_array_index_len(0),
-				"Chibi's first-person mesh hides the hood tips that share the legs' material")
 	giant.set_first_person(false)
 	var idle_ankle := skeleton.get_bone_global_pose(ankle).origin
 	var ankle_travel := 0.0
@@ -1997,7 +1974,7 @@ func _full_stride_scales_with_size() -> void:
 				"giant_speed": 1.0, "coin_count": 0, "desk_hazards": false})
 		var round := _round()
 		var giant := _giant()
-		giant.call("_set_skin", &"Kawaii")
+		giant.call("_set_skin", &"Snow Fox")
 		giant.position = Vector3(0.0, 0.02, 450.0)
 		await _ticks(10)
 		round.set_touch_motion(Vector2(0, -1), false)

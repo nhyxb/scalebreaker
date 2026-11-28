@@ -25,7 +25,8 @@ const CAM_PRESETS := [
 	{"name": "后3/4 观察", "yaw": 0.52, "pitch": -0.22, "dist": 38.0, "target_y": 12.2},
 ]
 
-const SKIN_NAMES: Array[StringName] = [&"Kawaii", &"Hina", &"Chibi Catgirl"]
+const BuiltinSkins := preload("res://scenes/builtin_vrm_skins.gd")
+var _skin_names := BuiltinSkins.SKINS.keys()
 
 var _actor: CharacterBody3D
 var _camera: Camera3D
@@ -184,7 +185,7 @@ func _build_ground() -> void:
 func _build_actor() -> void:
 	_actor = ACTOR_SCENE.instantiate() as CharacterBody3D
 	add_child(_actor)
-	_actor.set_skin_by_name(SKIN_NAMES[_skin_idx])
+	_actor.set_skin_by_name(_skin_names[_skin_idx])
 	_actor.reset_turn_state(Vector3.ZERO, 0.0)
 
 
@@ -330,7 +331,7 @@ func _build_ui() -> void:
 	right_box.add_child(sep)
 
 	_mode_btn = _make_btn("模式：新版分层转身", _toggle_layered_mode)
-	_skin_btn = _make_btn("皮肤：Kawaii", _cycle_skin)
+	_skin_btn = _make_btn("皮肤：Snow Fox", _cycle_skin)
 	_cam_btn = _make_btn("视角：3/4 正前全身", _cycle_camera)
 	_speed_btn = _make_btn("倍速：1.0x", _cycle_speed)
 	_pause_btn = _make_btn("暂停 / 继续", _toggle_pause)
@@ -406,9 +407,9 @@ func _toggle_layered_mode() -> void:
 
 
 func _cycle_skin() -> void:
-	_skin_idx = (_skin_idx + 1) % SKIN_NAMES.size()
-	_actor.set_skin_by_name(SKIN_NAMES[_skin_idx])
-	_skin_btn.text = "皮肤：" + String(SKIN_NAMES[_skin_idx])
+	_skin_idx = (_skin_idx + 1) % _skin_names.size()
+	_actor.set_skin_by_name(_skin_names[_skin_idx])
+	_skin_btn.text = "皮肤：" + String(_skin_names[_skin_idx])
 
 
 func _cycle_camera() -> void:

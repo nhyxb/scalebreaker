@@ -1,6 +1,6 @@
 extends CharacterBody3D
 ## Procedural heavy gait, terrain foot IK, multi-layer hair spring dynamics,
-## and living eye/facial animation on the imported Kawaii skeleton.
+## and eye/head gaze driven by the hidden Kawaii skeleton.
 ## The skeleton faces +Z in model space, while the gameplay CharacterBody3D faces -Z.
 
 const CONTACT_FRACTION := 0.60
@@ -33,7 +33,6 @@ const SIT_CRUSH_RADIUS_SCALE := 0.295 # Tight seated footprint radius relative t
 const STOP_NONE := 0
 const STOP_SWING := 1
 const STOP_SETTLE := 2
-const HEAD_ATTACHMENTS := [&"Eye Line", &"Eyebrows", &"Eyelashes", &"Eyes", &"Hair", &"Headband", &"Nose Line"]
 ## Sub-centimetre face pieces that vanish long before a full silhouette does. They are turned
 ## off for the farthest detail tier so a 60-actor brawl stops drawing lashes nobody can see.
 const FACE_DETAIL_PARTS: PackedStringArray = ["Eye Line", "Eyebrows", "Eyelashes", "Eyes", "Nose Line",
@@ -44,15 +43,9 @@ const FACE_DETAIL_PARTS: PackedStringArray = ["Eye Line", "Eyebrows", "Eyelashes
 const FIRST_PERSON_EYE_UP := 0.055
 const FIRST_PERSON_EYE_FORWARD := 0.045
 const FIRST_PERSON_EYE_FALLBACK := 0.90
-const GiantSkin := preload("res://scenes/giant_skin.gd")
 const VrmSkin := preload("res://scenes/vrm_skin.gd")
 const VrmLibrary := preload("res://scenes/vrm_library.gd")
-const SKINS := {
-	&"Kawaii": null,
-	&"Hina": preload("res://scenes/hina_skin.gd"),
-	&"Chibi Catgirl": preload("res://scenes/chibi_catgirl_skin.gd"),
-	&"Snow Fox": preload("res://scenes/snow_fox_skin.gd"),
-}
+const BuiltinSkins := preload("res://scenes/builtin_vrm_skins.gd")
 
 # Foot pivot geometry in model space (derived from foot/toe rest and shoe sole).
 const TOE_OFFSET := Vector3(0.0, -0.096, 0.064)
@@ -95,30 +88,6 @@ const KAWAII_SOLE: Array[Vector2] = [
 	Vector2(0.16, 0.96), Vector2(-0.02, 1.0), Vector2(-0.52, 0.89),
 	Vector2(-0.85, 0.58),
 ]
-const HINA_SOLE_L: Array[Vector2] = [
-	Vector2(-1.0, -0.42), Vector2(-0.85, -0.66), Vector2(-0.43, -0.92),
-	Vector2(0.06, -1.0), Vector2(0.56, -0.94), Vector2(1.0, -0.44),
-	Vector2(0.81, 0.58), Vector2(0.54, 0.94), Vector2(0.21, 1.0),
-	Vector2(-0.35, 0.83), Vector2(-0.51, 0.60), Vector2(-0.99, -0.18),
-]
-const HINA_SOLE_R: Array[Vector2] = [
-	Vector2(-1.0, -0.40), Vector2(-0.62, -0.92), Vector2(-0.16, -1.0),
-	Vector2(0.33, -0.94), Vector2(0.72, -0.68), Vector2(1.0, -0.20),
-	Vector2(0.57, 0.81), Vector2(0.37, 0.94), Vector2(0.05, 1.0),
-	Vector2(-0.38, 0.94), Vector2(-0.62, 0.60), Vector2(-0.95, -0.19),
-]
-const CHIBI_SOLE: Array[Vector2] = [
-	Vector2(-1.0, -0.01), Vector2(-0.96, -0.36), Vector2(-0.77, -0.68),
-	Vector2(-0.41, -0.93), Vector2(0.05, -1.0), Vector2(0.51, -0.94),
-	Vector2(0.80, -0.75), Vector2(0.95, -0.46), Vector2(1.0, -0.07),
-	Vector2(0.94, 0.34), Vector2(0.75, 0.69), Vector2(0.43, 0.92),
-	Vector2(0.0, 1.0), Vector2(-0.43, 0.91), Vector2(-0.73, 0.70),
-	Vector2(-0.93, 0.37),
-]
-const HAIR_FRONT := 0
-const HAIR_SIDE_L := 1
-const HAIR_SIDE_R := 2
-const HAIR_BACK := 3
 
 const CORE_BONES := [
 	"spine", "spine.001", "spine.002", "spine.003", "spine.004",
@@ -176,14 +145,6 @@ class Arm:
 	var palm_offset: Vector3
 
 
-class HairChain:
-	var bones: PackedInt32Array = PackedInt32Array()
-	var rests: Array[Quaternion] = []
-	var axes: Array[Basis] = []
-	var zone: int = HAIR_BACK
-	var phase_offset: float = 0.0
-	var lateral_bias: float = 0.0
-
 
 class FootTrack:
 	var side: String = "L"
@@ -225,15 +186,11 @@ var _human_step_segment := -1
 @onready var _health_bar: MeshInstance3D = $HealthBar
 var _health_bar_height := 0.0
 var _shown_health := 1.0
-@onready var _body_mesh: MeshInstance3D = _skeleton.get_node("Body")
-@onready var _body_mesh_with_head: ArrayMesh = _body_mesh.mesh
-static var _headless_body_meshes := {}
 static var _skin_rng := RandomNumberGenerator.new()
 
-var skin_name: StringName = &"Kawaii"
+var skin_name: StringName
 var _use_player_vrm := false
-var _active_skin: GiantSkin
-var _kawaii_meshes: Array[MeshInstance3D] = []
+var _active_skin: VrmSkin
 var _first_person_enabled := false
 var _silhouette_overlay: StandardMaterial3D
 var _distant_clipped := false
@@ -246,7 +203,6 @@ var _bone := {}
 var _rest := {}
 var _axes := {}
 var _finger_bones := {} # side -> Array of Dictionaries {idx, rest, weight, thumb, sign}
-var _hair_chains: Array[HairChain] = []
 var _left: Leg
 var _right: Leg
 var _arm_l: Arm
@@ -391,10 +347,8 @@ var _pelvis_ground_drop := 0.0
 var _pickup_crush_active := false
 var _pickup_crushed_emitted := false
 var _pickup_exit_blend := 0.0
-var _pickup_brow_target := 0.0
 var _pickup_eye_target := Vector2.ZERO
 var _pickup_eye_override := 0.0
-var _pickup_squint := 0.0
 var _left_at_pickup: Vector3
 var _right_at_pickup: Vector3
 
@@ -404,10 +358,8 @@ var _hand_start_yaw := 0.0
 var _punch_active := false
 var _punch_impact_emitted := false
 var _punch_exit_blend := 0.0
-var _punch_brow_target := 0.0
 var _punch_eye_target := Vector2.ZERO
 var _punch_eye_override := 0.0
-var _punch_squint := 0.0
 var _left_at_punch: Vector3
 var _right_at_punch: Vector3
 
@@ -416,10 +368,8 @@ var _sit_crush_active := false
 var _sit_crush_impact_emitted := false
 var _sit_crush_exit_blend := 0.0
 var _sit_crush_from_idle_blend := 0.0
-var _sit_crush_brow_target := 0.0
 var _sit_crush_eye_target := Vector2.ZERO
 var _sit_crush_eye_override := 0.0
-var _sit_crush_squint := 0.0
 var _sit_crush_hair_float := 0.0
 var _sit_crush_start_yaw := 0.0
 var _left_at_sit: Vector3
@@ -464,20 +414,7 @@ var _eye_gaze := Vector2.ZERO         # x: yaw (+left), y: pitch (+down)
 var _eye_idle_target := Vector2.ZERO
 var _head_idle_gaze := Vector2.ZERO
 var _gaze_timer := 1.4
-var _blink_targets: Array[Dictionary] = []
-var _eyebrow_mesh: MeshInstance3D
-var _brow_angry_l := -1
-var _brow_angry_r := -1
-var _brow_down_l := -1
-var _brow_down_r := -1
-var _brow_up_l := -1
-var _brow_up_r := -1
-var _blink_timer := 2.4
-var _blink_progress := -1.0
-var _double_blink_queued := false
-var _blink_seed := 137
-var _brow_tension := 0.0
-var _impact_flinch := 0.0
+var _gaze_seed := 137
 
 
 func _ready() -> void:
@@ -490,14 +427,6 @@ func _ready() -> void:
 		_human_anim.get_animation(clip).loop_mode = Animation.LOOP_LINEAR
 	_human_anim.play(&"idle")
 	_human_model.visible = false
-	# Keep only the rig. The source file also contains reference planes and anchors.
-	for child in _model.get_children():
-		if child.name != &"metarig":
-			child.queue_free()
-	for child in _skeleton.get_children():
-		if child is MeshInstance3D:
-			_kawaii_meshes.append(child)
-	GiantSkin.shade_anime_materials(_kawaii_meshes)
 	_model_base_yaw = _model.rotation.y
 
 	for key in CORE_BONES:
@@ -507,8 +436,7 @@ func _ready() -> void:
 		_axes[key] = _skeleton.get_bone_global_rest(index).basis.orthonormalized().inverse()
 
 	_init_fingers()
-	_init_hair_chains()
-	_init_face()
+	_init_eyes()
 
 	_left = _make_leg("L")
 	_right = _make_leg("R")
@@ -588,39 +516,47 @@ func _human_motion(speed: float, delta: float, backward := false) -> bool:
 
 
 func _roll_skin() -> void:
-	var rolled: StringName = SKINS.keys()[_skin_rng.randi_range(0, SKINS.size() - 1)]
+	var names := BuiltinSkins.SKINS.keys()
+	var rolled: StringName = names[_skin_rng.randi_range(0, names.size() - 1)]
 	var avatar := VrmLibrary.active_avatar() if _use_player_vrm else null
 	if avatar != null:
 		_set_skin(&"Custom VRM", avatar)
 	else:
 		_set_skin(rolled)
+		if _active_skin == null:
+			_set_skin(BuiltinSkins.DEFAULT)
 
 
 func _set_skin(next: StringName, avatar: VrmSkin.Loader.Avatar = null) -> void:
-	if next == skin_name:
+	if next == skin_name and (avatar == null or (is_instance_valid(_active_skin) and avatar == _active_skin.avatar)):
+		return
+	var skin: VrmSkin
+	if avatar != null:
+		skin = VrmSkin.new()
+		skin.avatar = avatar
+		skin.name = next
+	else:
+		skin = BuiltinSkins.create(next)
+	if skin == null:
 		return
 	_clear_hit_overlay()
 	if _active_skin != null:
+		for mesh in _active_skin.meshes:
+			_tier_shadow.erase(mesh)
 		_active_skin.free()
-		_active_skin = null
+	_active_skin = skin
 	skin_name = next
-	var skin_script: Script = VrmSkin if avatar != null else SKINS.get(next)
-	if skin_script != null:
-		_active_skin = skin_script.new()
-		if avatar != null:
-			_active_skin.avatar = avatar
-		_active_skin.name = next
-		_model.add_child(_active_skin)
-		_active_skin.configure(_skeleton)
-		_active_skin.follow_pose()
+	_model.add_child(_active_skin)
+	_active_skin.configure(_skeleton)
 	_configure_soles()
-	_skeleton.visible = _active_skin == null
+	_pin_skin_feet()
 	set_first_person(_first_person_enabled)
+	_apply_detail_tier()
 	_refresh_silhouette_overlay()
 
 
 func _active_skin_meshes() -> Array[MeshInstance3D]:
-	return _active_skin.meshes if _active_skin != null else _kawaii_meshes
+	return _active_skin.meshes if _active_skin != null else []
 
 
 func _current_meshes() -> Array[MeshInstance3D]:
@@ -743,17 +679,8 @@ func set_first_person(enabled: bool) -> void:
 	if _human_stage:
 		_set_head_part_hidden(_human_head, enabled)
 		return
-	if _active_skin is VrmSkin:
+	if _active_skin != null:
 		_active_skin.set_first_person(enabled)
-	elif _active_skin != null:
-		for body in _active_skin.body_meshes:
-			_apply_body_visibility(body, _active_skin.body_meshes[body], _active_skin.head_bone, enabled)
-		for attachment in _active_skin.head_parts:
-			_set_head_part_hidden(attachment, enabled)
-	else:
-		_apply_body_visibility(_body_mesh, _body_mesh_with_head, &"Head", enabled)
-		for attachment: StringName in HEAD_ATTACHMENTS:
-			_set_head_part_hidden(_skeleton.get_node(NodePath(attachment)), enabled)
 
 
 ## First person hides the head from the camera by switching it to shadows-only, so the
@@ -770,58 +697,6 @@ func _set_head_part_hidden(node: Node3D, hidden: bool) -> void:
 			geometry.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	else:
 		node.visible = not hidden
-
-
-func _apply_body_visibility(body: MeshInstance3D, source: ArrayMesh, head_bone: StringName, enabled: bool) -> void:
-	if enabled and not _headless_body_meshes.has(source):
-		_headless_body_meshes[source] = _make_headless_body_mesh(body.skin, source, head_bone)
-	body.mesh = _headless_body_meshes[source] if enabled else source
-
-
-static func _make_headless_body_mesh(skin: Skin, source: ArrayMesh, head_bone: StringName) -> ArrayMesh:
-	var head_bind := -1
-	for bind in skin.get_bind_count():
-		if skin.get_bind_name(bind) == head_bone:
-			head_bind = bind
-			break
-	assert(head_bind >= 0)
-	var result := ArrayMesh.new()
-	result.blend_shape_mode = source.blend_shape_mode
-	for shape in source.get_blend_shape_count():
-		result.add_blend_shape(source.get_blend_shape_name(shape))
-	for surface in source.get_surface_count():
-		var arrays := source.surface_get_arrays(surface)
-		var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-		var binds: PackedInt32Array = arrays[Mesh.ARRAY_BONES]
-		var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
-		var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
-		var influences := binds.size() / vertices.size()
-		var is_head := PackedByteArray()
-		is_head.resize(vertices.size())
-		for vertex in vertices.size():
-			var head_weight := 0.0
-			for slot in influences:
-				var index := vertex * influences + slot
-				if binds[index] == head_bind:
-					head_weight += weights[index]
-			is_head[vertex] = int(head_weight >= 0.5)
-		var body_triangles := PackedInt32Array()
-		for i in range(0, indices.size(), 3):
-			var a := indices[i]
-			var b := indices[i + 1]
-			var c := indices[i + 2]
-			if not (is_head[a] or is_head[b] or is_head[c]):
-				body_triangles.append(a)
-				body_triangles.append(b)
-				body_triangles.append(c)
-		if body_triangles.is_empty():
-			continue
-		arrays[Mesh.ARRAY_INDEX] = body_triangles
-		# Keep skinning and the imported morph layout so the rig can keep using the same indices.
-		var bone_flags := source.surface_get_format(surface) & Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS
-		result.add_surface_from_arrays(source.surface_get_primitive_type(surface), arrays, source.surface_get_blend_shape_arrays(surface), {}, bone_flags)
-		result.surface_set_material(surface, source.surface_get_material(surface))
-	return result if result.get_surface_count() > 0 else null
 
 
 var _defeat_tween: Tween
@@ -871,7 +746,6 @@ func show_hit() -> void:
 		_hit_tween.tween_callback(_clear_hit_overlay)
 		return
 	_trigger_impact_impulse(0.58)
-	_impact_flinch = 1.0
 	if _hit_tween and _hit_tween.is_valid():
 		_hit_tween.kill()
 	if _hit_overlay == null:
@@ -984,9 +858,10 @@ func show_hand_action(kind: int, progress: float, delta: float, target: Vector3)
 	_prev_giant_pos = global_position
 	_update_impact_jolt(dt)
 	_update_hair(dt, true)
-	_update_face(dt)
+	_update_gaze(dt)
 	if _active_skin != null:
 		_active_skin.follow_pose()
+		_pin_skin_feet()
 	return _skeleton.to_global(_skeleton.get_bone_global_pose(_arm_r.hand) * _arm_r.palm_offset)
 
 
@@ -1040,9 +915,10 @@ func show_sit_crush(progress: float, delta: float) -> Dictionary:
 	_prev_giant_pos = global_position
 	_update_impact_jolt(dt)
 	_update_hair(dt, true)
-	_update_face(dt)
+	_update_gaze(dt)
 	if _active_skin != null:
 		_active_skin.follow_pose(_active_skin.pelvis_height_ratio())
+		_pin_skin_feet()
 	var phase := "prepare"
 	if t >= SIT_CRUSH_RISE_START:
 		phase = "rise"
@@ -1145,9 +1021,10 @@ func show_sit_idle(delta: float, blend_in := true) -> Dictionary:
 	_prev_giant_pos = global_position
 	_update_impact_jolt(dt)
 	_update_hair(dt, false)
-	_update_face(dt)
+	_update_gaze(dt)
 	if _active_skin != null:
 		_active_skin.follow_pose(_active_skin.pelvis_height_ratio())
+		_pin_skin_feet()
 	var hip_pose := _skeleton.get_bone_global_pose(_bone["spine"])
 	var pelvis_world := _skeleton.to_global(Vector3(hip_pose.origin.x, 0.0, hip_pose.origin.z))
 	return {
@@ -1254,13 +1131,12 @@ func show_motion(speed: float, _legacy_pose: float, delta: float,
 	var landed := on_floor and not landed_side.is_empty()
 	if landed:
 		_trigger_impact_impulse(1.0)
-		_impact_flinch = 0.65
 	_update_impact_jolt(dt)
 	_walk_pose(dt)
 	_stop_carry_enabled = false
 	_prev_giant_pos = global_position
 	_update_hair(dt, false)
-	_update_face(dt)
+	_update_gaze(dt)
 	if _active_skin != null:
 		_active_skin.follow_pose()
 		if maxf(maxf(_pickup_exit_blend, _punch_exit_blend), maxf(_sit_crush_exit_blend, _sit_idle_exit_blend)) <= 0.001:
@@ -2100,7 +1976,7 @@ func _walk_pose(dt: float) -> void:
 		arm_lag * 0.054 * upper_drive * step_amp + sh_counter_z + stand_sh_z)
 
 	# Asymmetric arms: outside arm opens & swings wider, inside arm tucks closer with tighter elbow bend,
-	# preserving explicit clearance around Kawaii's yellow bear shoulder bag (X=-0.235).
+	# maintaining clearance between the right forearm and torso.
 	var turn_bias := clampf(lean * 7.2 + chest_twist * 1.35, -1.0, 1.0)
 	var l_out := clampf(-turn_bias, 0.0, 1.0)
 	var l_in := clampf(turn_bias, 0.0, 1.0)
@@ -3229,17 +3105,11 @@ func _pickup_crush_pose(t: float, dt: float) -> void:
 	_pose("Neck", head_pitch * 0.44, head_yaw * 0.44, head_roll * 0.42)
 	_pose("Head", head_pitch * 0.56, head_yaw * 0.56, head_roll * 0.58)
 
-	# Facial targets (consumed by _update_face).
+	# Eye targets for the look sequence.
 	_pickup_eye_override = 1.0 - idle_tail
 	var eye_down := 0.105 * spot_down + 0.085 * look_ground_crouch + 0.068 * look_hand_hold + 0.095 * look_crumbs
 	var eye_side := -0.060 * look_hand_hold - 0.045 * look_crumbs
 	_pickup_eye_target = Vector2(clampf(eye_side, -0.10, 0.10), clampf(eye_down, -0.06, 0.105))
-	_pickup_brow_target = clampf(
-		0.18 * _bell(t, 0.22, 0.29, 0.34, 0.42)
-		+ 0.90 * _bell(t, 0.64, 0.71, 0.76, 0.83),
-		0.0, 1.0
-	)
-	_pickup_squint = 0.15 * crush_strain + 0.20 * crush_recoil
 
 	# --- 5. Shoulders & Default Idle FK Arm Base ---
 	var breath_shrug := breath_sin * 0.020 * idle_blend - _impact_jolt * 0.022
@@ -3405,7 +3275,6 @@ func _pickup_crush_pose(t: float, dt: float) -> void:
 	if t >= PICKUP_CRUSH_TIME and not _pickup_crushed_emitted:
 		_pickup_crushed_emitted = true
 		_trigger_impact_impulse(0.42)
-		_impact_flinch = 0.68
 
 
 func _punch_pose(t: float, dt: float) -> void:
@@ -3513,12 +3382,6 @@ func _punch_pose(t: float, dt: float) -> void:
 	var eye_yaw := clampf(0.08 * coil - 0.08 * torso_whip, -0.10, 0.10)
 	var eye_pitch := 0.035 * strike_window
 	_punch_eye_target = Vector2(eye_yaw, eye_pitch)
-	_punch_brow_target = clampf(
-		0.72 * _bell(t, 0.08, 0.24, 0.34, 0.44)
-		+ 0.96 * _bell(t, 0.32, 0.42, 0.64, 0.82),
-		0.0, 1.0
-	)
-	_punch_squint = 0.18 * strike_window
 
 	# --- 5. Shoulders & Default Idle FK Arm Base ---
 	var breath_shrug := breath_sin * 0.020 * idle_blend - _impact_jolt * 0.020
@@ -3655,7 +3518,6 @@ func _punch_pose(t: float, dt: float) -> void:
 		_punch_impact_emitted = true
 		_trigger_impact_impulse(0.74)
 		_hair_rot_vel += 2.4
-		_impact_flinch = 0.72
 
 
 func _sit_crush_pose(t: float, dt: float) -> bool:
@@ -3815,7 +3677,7 @@ func _sit_crush_pose(t: float, dt: float) -> bool:
 	_pose("Neck", head_pitch * 0.44, head_yaw * 0.44, head_roll * 0.42)
 	_pose("Head", head_pitch * 0.56, head_yaw * 0.56, head_roll * 0.58)
 
-	# Facial targets (consumed by _update_face).
+	# Eye targets for the look sequence.
 	_sit_crush_eye_override = 1.0 - idle_tail
 	var eye_down := (
 		0.105 * spot_down
@@ -3825,13 +3687,6 @@ func _sit_crush_pose(t: float, dt: float) -> bool:
 	)
 	var eye_yaw := clampf(0.055 * rock_wave, -0.09, 0.09)
 	_sit_crush_eye_target = Vector2(eye_yaw, clampf(eye_down, -0.04, 0.105))
-	_sit_crush_brow_target = clampf(
-		0.36 * _bell(t, 0.06, 0.22, 0.32, 0.46)
-		+ 0.52 * _bell(t, 0.35, 0.39, 0.44, 0.52)
-		+ 0.44 * _bell(t, 0.66, 0.74, 0.82, 0.90),
-		0.0, 1.0
-	)
-	_sit_crush_squint = 0.20 * impact_squash + 0.10 * _bell(t, 0.70, 0.75, 0.80, 0.86)
 
 	# Hair upward float during rapid drop & impact, then drifting gracefully back down ("头发往上飘一下再落回来").
 	_sit_crush_hair_float = _bell(t, 0.302, 0.378, 0.398, 0.515)
@@ -4029,7 +3884,6 @@ func _sit_crush_pose(t: float, dt: float) -> bool:
 		_trigger_impact_impulse(1.15)
 		_hair_bounce_vel += 4.6
 		_hair_sway_vel.y -= 1.8
-		_impact_flinch = 1.0
 	return impact_just_hit
 
 
@@ -4324,25 +4178,17 @@ func _make_leg(side: String) -> Leg:
 
 
 func _configure_soles() -> void:
-	var vrm := _active_skin as VrmSkin
-	if vrm != null and vrm.soles.size() == 2 and vrm.soles[0] != null and vrm.soles[1] != null:
-		_set_vrm_sole(_left, vrm.soles[0])
-		_set_vrm_sole(_right, vrm.soles[1])
-		return
-	match skin_name:
-		&"Hina":
-			_set_sole(_left, Vector2(-0.00439, -0.05249), Vector2(0.04299, 0.11174),
-					HINA_SOLE_L, Vector3(0.004431, 0.107319, 0.059587))
-			_set_sole(_right, Vector2(0.00776, -0.05771), Vector2(0.04481, 0.11239),
-					HINA_SOLE_R, Vector3(0.001811, 0.107269, 0.061577))
-		&"Chibi Catgirl":
-			_set_sole(_left, Vector2(0.00232, -0.05770), Vector2(0.06916, 0.10712),
-					CHIBI_SOLE, Vector3(0.053673, 0.252530, 0.155612))
-			_set_sole(_right, Vector2(-0.00112, -0.05898), Vector2(0.06962, 0.10730),
-					_mirror_sole(CHIBI_SOLE), Vector3(-0.047441, 0.246573, 0.151885))
-		_:
-			_set_sole(_left, Vector2(0.01038, -0.06827), Vector2(0.04747, 0.09271), KAWAII_SOLE)
-			_set_sole(_right, Vector2(-0.01038, -0.06826), Vector2(0.04747, 0.09272), _mirror_sole(KAWAII_SOLE))
+	if _has_calibrated_soles():
+		_set_vrm_sole(_left, _active_skin.soles[0])
+		_set_vrm_sole(_right, _active_skin.soles[1])
+	else:
+		_set_sole(_left, Vector2(0.01038, -0.06827), Vector2(0.04747, 0.09271), KAWAII_SOLE)
+		_set_sole(_right, Vector2(-0.01038, -0.06826), Vector2(0.04747, 0.09272), _mirror_sole(KAWAII_SOLE))
+
+
+func _has_calibrated_soles() -> bool:
+	return _active_skin != null and _active_skin.soles.size() == 2 \
+			and _active_skin.soles[0] != null and _active_skin.soles[1] != null
 
 
 func _set_vrm_sole(leg: Leg, sole: VrmSkin.Sole) -> void:
@@ -4370,8 +4216,7 @@ func _source_sole_world(leg: Leg, source_pose: Transform3D) -> Vector3:
 
 
 func _pin_skin_feet() -> void:
-	var vrm := _active_skin as VrmSkin
-	if vrm != null and (vrm.soles.size() != 2 or vrm.soles[0] == null or vrm.soles[1] == null):
+	if not _has_calibrated_soles():
 		return
 	_active_skin.pin_soles(_left.foot, _left.skin_sole_center,
 			_source_sole_world(_left, _skeleton.get_bone_global_pose(_left.foot)),
@@ -4603,46 +4448,6 @@ func _pose_fingers(side: String, curl: float) -> void:
 			_skeleton.set_bone_pose_rotation(idx, rest * Quaternion(Vector3.RIGHT, curl * w * 0.95))
 
 
-func _init_hair_chains() -> void:
-	var head_idx: int = _bone["Head"]
-	if head_idx < 0:
-		return
-	var bone_count := _skeleton.get_bone_count()
-	var chain_num := 0
-	for i in bone_count:
-		if _skeleton.get_bone_parent(i) != head_idx:
-			continue
-		var root_name := _skeleton.get_bone_name(i)
-		if root_name.begins_with("Eye"):
-			continue
-		var chain := HairChain.new()
-		if root_name.begins_with("Front"):
-			chain.zone = HAIR_FRONT
-		elif root_name.begins_with("Side Hair L"):
-			chain.zone = HAIR_SIDE_L
-		elif root_name.begins_with("Side Hair R"):
-			chain.zone = HAIR_SIDE_R
-		else:
-			chain.zone = HAIR_BACK
-		var rest_origin := _skeleton.get_bone_global_rest(i).origin
-		chain.lateral_bias = clampf(rest_origin.x * 6.0, -1.0, 1.0)
-		chain.phase_offset = float(chain_num) * 0.87
-		chain_num += 1
-
-		var cur := i
-		while cur >= 0:
-			chain.bones.append(cur)
-			chain.rests.append(_skeleton.get_bone_pose_rotation(cur))
-			chain.axes.append(_skeleton.get_bone_global_rest(cur).basis.orthonormalized().inverse())
-			var next_child := -1
-			for j in bone_count:
-				if _skeleton.get_bone_parent(j) == cur:
-					next_child = j
-					break
-			cur = next_child
-		_hair_chains.append(chain)
-
-
 func _trigger_impact_impulse(strength: float) -> void:
 	_impact_jolt_vel += strength * 10.5
 	_hair_bounce_vel += strength * 5.2
@@ -4658,10 +4463,7 @@ func _update_impact_jolt(dt: float) -> void:
 
 
 func _update_hair(dt: float, action_pose: bool) -> void:
-	if _detail_tier >= 1:
-		# Mid and far tiers skip the hair/tail spring chain entirely.
-		return
-	if _hair_chains.is_empty():
+	if _detail_tier >= 1 or _active_skin == null or _distant_clipped or _silhouette_visible():
 		return
 	var head_idx: int = _bone["Head"]
 	var head_pose := _skeleton.get_bone_global_pose(head_idx)
@@ -4727,62 +4529,11 @@ func _update_hair(dt: float, action_pose: bool) -> void:
 	# Head forward tilt (positive when looking down during attacks) for subtle gravity drape.
 	var head_fwd_local := head_pose.basis.orthonormalized() * Vector3.BACK
 	var head_down_tilt := clampf(-head_fwd_local.y, -0.35, 0.55)
-	var centrifugal := clampf(absf(_hair_rot) * 0.65, 0.0, 0.25)
-
-	var breeze := sin(_idle_look_time * 1.35) * 0.022 + sin(_idle_look_time * 2.55) * 0.011
-	var float_boost := _sit_crush_hair_float if _sit_crush_active else 0.0
-	if _active_skin != null:
-		# The Kawaii hair is hidden behind the active skin, so spend the spring values on
-		# the visible skin and skip the (invisible) driver-skeleton writes. Far distance
-		# clipping and silhouettes skip the work entirely.
-		if not _distant_clipped and not _silhouette_visible():
-			_active_skin.apply_secondary_motion(_hair_sway, _hair_tip_sway, _hair_bounce,
-				_hair_tip_bounce, _hair_rot, _hair_tip_rot, head_down_tilt, dt)
-		return
-	for chain in _hair_chains:
-		var count := chain.bones.size()
-		for k in count:
-			var frac := float(k + 1) / float(count)
-			var tip_mix := smoothstep(0.15, 1.0, frac)
-			var weight := lerpf(0.28, 1.0, frac * frac)
-			var sway := _hair_sway.lerp(_hair_tip_sway, tip_mix)
-			var bounce := lerpf(_hair_bounce, _hair_tip_bounce, tip_mix) + float_boost * lerpf(0.18, 0.45, tip_mix)
-			var rot_lag := lerpf(_hair_rot, _hair_tip_rot, tip_mix)
-			var flutter := (breeze + sin(_idle_look_time * 2.2 + chain.phase_offset - float(k) * 0.85) * 0.020) * weight
-
-			var pitch := 0.0 # +X rotates hanging hair (-Y) toward -Z (backward); -X lifts forward (+Z)
-			var roll := 0.0  # +Z rotates hanging hair (-Y) toward +X (left); -Z toward -X (right)
-
-			match chain.zone:
-				HAIR_FRONT:
-					# Bangs lift subtly outward (+Z -> negative pitch) and trail -X on left turn, staying clear of eyes/forehead.
-					var lift := maxf(0.0, -sway.y * 0.45 + bounce * 0.48 + maxf(head_down_tilt, 0.0) * 0.14)
-					pitch = -clampf(lift * 0.48 + absf(flutter) * 0.35, 0.0, 0.19 + float_boost * 0.11) * weight
-					roll = clampf(sway.x * 0.38 - rot_lag * 0.58 + flutter, -0.15, 0.15) * weight
-				HAIR_SIDE_L:
-					# Left side locks flare outward (+X -> positive roll) on centrifugal/bounce, never into cheek.
-					var flare := maxf(0.0, sway.x * 0.65 + bounce * 0.58 + centrifugal + maxf(head_down_tilt, 0.0) * 0.18)
-					roll = clampf(flare * 0.60 + absf(flutter) * 0.45, -0.02, 0.30 + float_boost * 0.24) * weight
-					pitch = clampf(-sway.y * 0.78 - rot_lag * 0.50 - maxf(head_down_tilt, 0.0) * 0.16 + flutter, -0.22, 0.30 + float_boost * 0.16) * weight
-				HAIR_SIDE_R:
-					# Right side locks flare outward (-X -> negative roll) on centrifugal/bounce, never into cheek.
-					var flare := maxf(0.0, -sway.x * 0.65 + bounce * 0.58 + centrifugal + maxf(head_down_tilt, 0.0) * 0.18)
-					roll = -clampf(flare * 0.60 + absf(flutter) * 0.45, -0.02, 0.30 + float_boost * 0.24) * weight
-					pitch = clampf(-sway.y * 0.78 + rot_lag * 0.50 - maxf(head_down_tilt, 0.0) * 0.16 + flutter, -0.22, 0.30 + float_boost * 0.16) * weight
-				_:
-					# Back hair lifts backward (-Z -> positive pitch) on stride and impact,
-					# and trails +X on left turn (exact angular inertia!), keeping a cohesive bob silhouette.
-					var back_lift := maxf(0.0, -sway.y * 0.85 + bounce * 0.82 + centrifugal * 0.65 + maxf(-head_down_tilt, 0.0) * 0.25)
-					pitch = clampf(back_lift * 0.72 + maxf(flutter, 0.0) * 0.75, -0.02, 0.38 + float_boost * 0.32) * weight
-					var fan_out := chain.lateral_bias * maxf(bounce, 0.0) * 0.16
-					roll = clampf(sway.x * 0.65 + rot_lag * 0.82 + fan_out + flutter * 0.85, -0.28 - float_boost * 0.10, 0.28 + float_boost * 0.10) * weight
-
-			var axes: Basis = chain.axes[k]
-			var delta_q := Quaternion(axes.z, roll) * Quaternion(axes.x, pitch)
-			_skeleton.set_bone_pose_rotation(chain.bones[k], chain.rests[k] * delta_q)
+	_active_skin.apply_secondary_motion(_hair_sway, _hair_tip_sway, _hair_bounce,
+			_hair_tip_bounce, _hair_rot, _hair_tip_rot, head_down_tilt, dt)
 
 
-func _init_face() -> void:
+func _init_eyes() -> void:
 	_eye_l = _skeleton.find_bone("Eye L")
 	_eye_r = _skeleton.find_bone("Eye R")
 	if _eye_l >= 0:
@@ -4792,51 +4543,14 @@ func _init_face() -> void:
 		_eye_r_rest = _skeleton.get_bone_pose_rotation(_eye_r)
 		_eye_r_axes = _skeleton.get_bone_global_rest(_eye_r).basis.orthonormalized().inverse()
 
-	for mesh_name in ["Body", "Eye Line", "Eyelashes"]:
-		var mesh := _skeleton.get_node_or_null(mesh_name) as MeshInstance3D
-		if mesh == null:
-			continue
-		var idx_l := mesh.find_blend_shape_by_name("Blink L")
-		var idx_r := mesh.find_blend_shape_by_name("Blink R")
-		if idx_r < 0:
-			# Original Kawaii GLB spells right eye blink on Body mesh as "Blinl R".
-			idx_r = mesh.find_blend_shape_by_name("Blinl R")
-		if idx_l >= 0 or idx_r >= 0:
-			_blink_targets.append({"mesh": mesh, "l": idx_l, "r": idx_r})
-
-	_eyebrow_mesh = _skeleton.get_node_or_null("Eyebrows") as MeshInstance3D
-	if _eyebrow_mesh != null:
-		_brow_angry_l = _eyebrow_mesh.find_blend_shape_by_name("Angry L")
-		_brow_angry_r = _eyebrow_mesh.find_blend_shape_by_name("Angry R")
-		_brow_down_l = _eyebrow_mesh.find_blend_shape_by_name("Down L")
-		_brow_down_r = _eyebrow_mesh.find_blend_shape_by_name("Down R")
-		_brow_up_l = _eyebrow_mesh.find_blend_shape_by_name("Up L")
-		_brow_up_r = _eyebrow_mesh.find_blend_shape_by_name("Up R")
-
 
 func _next_rand() -> float:
-	_blink_seed = (_blink_seed * 1103515245 + 12345) & 0x7fffffff
-	return float(_blink_seed % 10000) / 10000.0
+	_gaze_seed = (_gaze_seed * 1103515245 + 12345) & 0x7fffffff
+	return float(_gaze_seed % 10000) / 10000.0
 
 
-func _update_face(dt: float) -> void:
+func _update_gaze(dt: float) -> void:
 	if dt > 0.0:
-		# Natural blinking with occasional double-blink for genuine life.
-		if _blink_progress >= 0.0:
-			_blink_progress += dt / 0.16
-			if _blink_progress >= 1.0:
-				_blink_progress = -1.0
-				if _double_blink_queued:
-					_double_blink_queued = false
-					_blink_timer = 0.14
-				else:
-					_double_blink_queued = _next_rand() < 0.18
-					_blink_timer = 2.8 + _next_rand() * 2.6
-		else:
-			_blink_timer -= dt
-			if _blink_timer <= 0.0:
-				_blink_progress = 0.0
-
 		# Idle eye saccades: eyes dart quickly to a new point of interest, head follows softly behind.
 		_gaze_timer -= dt
 		if _gaze_timer <= 0.0:
@@ -4865,32 +4579,13 @@ func _update_face(dt: float) -> void:
 				clampf((_eye_idle_target.x - _head_idle_gaze.x * 0.5) * idle_w + turn_glance, -TURN_EYE_MAX_YAW, TURN_EYE_MAX_YAW),
 				clampf((_eye_idle_target.y - _head_idle_gaze.y * 0.5) * idle_w, -0.065, 0.095)
 			)
-		if dt > 0.0:
-			_eye_gaze = _eye_gaze.lerp(target_eye, minf(dt * 24.0, 1.0))
-		else:
-			_eye_gaze = target_eye
-
-		var target_tension := 0.0
-		if _pickup_crush_active:
-			target_tension = _pickup_brow_target
-		elif _punch_active:
-			target_tension = _punch_brow_target
-		elif _sit_crush_active:
-			target_tension = _sit_crush_brow_target
-		if dt > 0.0:
-			_brow_tension = lerpf(_brow_tension, target_tension, minf(dt * 10.0, 1.0))
-			_impact_flinch = move_toward(_impact_flinch, 0.0, dt * 5.2)
-		else:
-			_brow_tension = target_tension
+		_eye_gaze = _eye_gaze.lerp(target_eye, minf(dt * 24.0, 1.0))
 	elif _pickup_crush_active:
 		_eye_gaze = _pickup_eye_target * _pickup_eye_override
-		_brow_tension = _pickup_brow_target
 	elif _punch_active:
 		_eye_gaze = _punch_eye_target * _punch_eye_override
-		_brow_tension = _punch_brow_target
 	elif _sit_crush_active:
 		_eye_gaze = _sit_crush_eye_target * _sit_crush_eye_override
-		_brow_tension = _sit_crush_brow_target
 
 	# Drive Eye L / Eye R bones within tight safe anatomical limits.
 	if _eye_l >= 0:
@@ -4899,42 +4594,6 @@ func _update_face(dt: float) -> void:
 	if _eye_r >= 0:
 		var q_r := Quaternion(_eye_r_axes.y, _eye_gaze.x) * Quaternion(_eye_r_axes.x, _eye_gaze.y)
 		_skeleton.set_bone_pose_rotation(_eye_r, _eye_r_rest * q_r)
-
-	var blink_val := 0.0
-	if _blink_progress >= 0.0:
-		# Fast close (0..0.38), slightly gentler open (0..1.0).
-		if _blink_progress < 0.38:
-			blink_val = smoothstep(0.0, 0.38, _blink_progress)
-		else:
-			blink_val = 1.0 - smoothstep(0.38, 1.0, _blink_progress)
-	# Subtle determined squint during crush/punch/sit-crush + brief impact-reflex flinch on touchdown/impact.
-	var flinch_curve := sin(_impact_flinch * PI) * 0.24
-	var action_squint := _pickup_squint if _pickup_crush_active else (_punch_squint if _punch_active else (_sit_crush_squint if _sit_crush_active else 0.0))
-	blink_val = maxf(blink_val, maxf(_brow_tension * 0.14 + action_squint, flinch_curve))
-
-	for target in _blink_targets:
-		var mesh: MeshInstance3D = target["mesh"]
-		var l: int = target["l"]
-		var r: int = target["r"]
-		if l >= 0:
-			mesh.set_blend_shape_value(l, blink_val)
-		if r >= 0:
-			mesh.set_blend_shape_value(r, blink_val)
-
-	if _eyebrow_mesh != null:
-		var idle_curiosity := clampf(absf(_eye_gaze.x) * 0.75 * (1.0 - _stride) * (1.0 - _brow_tension), 0.0, 0.12)
-		if _brow_angry_l >= 0:
-			_eyebrow_mesh.set_blend_shape_value(_brow_angry_l, _brow_tension * 0.50)
-		if _brow_angry_r >= 0:
-			_eyebrow_mesh.set_blend_shape_value(_brow_angry_r, _brow_tension * 0.50)
-		if _brow_down_l >= 0:
-			_eyebrow_mesh.set_blend_shape_value(_brow_down_l, _brow_tension * 0.24)
-		if _brow_down_r >= 0:
-			_eyebrow_mesh.set_blend_shape_value(_brow_down_r, _brow_tension * 0.24)
-		if _brow_up_l >= 0:
-			_eyebrow_mesh.set_blend_shape_value(_brow_up_l, idle_curiosity)
-		if _brow_up_r >= 0:
-			_eyebrow_mesh.set_blend_shape_value(_brow_up_r, idle_curiosity)
 
 
 func _pose(key: String, pitch: float, yaw := 0.0, roll := 0.0) -> Quaternion:

@@ -34,7 +34,7 @@ func _spawn_giant() -> CharacterBody3D:
 func _run_all() -> void:
 	_giant = _spawn_giant()
 	await process_frame
-	_giant.set_skin_by_name(&"Kawaii")
+	_giant.set_skin_by_name(&"Snow Fox")
 	_giant.reset_turn_state(Vector3.ZERO, 0.0)
 
 	_test_cascade_order(1.0)
@@ -578,8 +578,8 @@ func _simulate_walk_regime(kind: String, curve_rate: float, lead_offset: float, 
 
 
 func _test_all_skins_and_continuity() -> void:
-	# 1. Verify all 3 skins run through standing + walking turns with valid finite transforms and level planted feet.
-	for sname: StringName in [&"Kawaii", &"Hina", &"Chibi Catgirl"]:
+	# 1. Verify all four skins run through standing + walking turns with valid finite transforms and level planted feet.
+	for sname: StringName in _giant.BuiltinSkins.SKINS.keys():
 		_giant.set_skin_by_name(sname)
 		_giant.reset_turn_state(Vector3.ZERO, 0.0)
 		var max_jump := 0.0
@@ -618,7 +618,7 @@ func _test_all_skins_and_continuity() -> void:
 			"max_frame_ankle_jump=%.3fm (25.2m giant)" % max_jump)
 
 	# 2. Verify multi-scale scaling (100m colossal giant standing turn keeps zero slip & clean convergence).
-	_giant.set_skin_by_name(&"Kawaii")
+	_giant.set_skin_by_name(&"Snow Fox")
 	_giant.set_height_meters(100.0)
 	_giant.reset_turn_state(Vector3.ZERO, 0.0)
 	var max_big_slip := 0.0

@@ -24,8 +24,7 @@ extends SceneTree
 ## - Body yaw is folded into the "Model" node track. The clips therefore never touch the
 ##   CharacterBody3D transform: they are pure visuals and can be played on a body that
 ##   gameplay keeps driving.
-## - Baked against the default Kawaii rig. Hina / Chibi Catgirl skins keep using the
-##   procedural path, because their seated contact depth is calibrated per skin.
+## - Baked against the hidden Kawaii driver. The preview retargets that motion to Snow Fox.
 
 const GIANT_SCENE := "res://scenes/giant.tscn"
 const OUTPUT_PATH := "res://prototypes/giant_animation_bake/giant_actions.res"
@@ -108,7 +107,7 @@ func _setup() -> void:
 	_giant = (load(GIANT_SCENE) as PackedScene).instantiate() as CharacterBody3D
 	root.add_child(_giant)
 	await process_frame
-	_giant.call("_set_skin", &"Kawaii")
+	_giant.call("_set_skin", &"Snow Fox")
 	_skel = _giant.get_node(SKELETON_PATH) as Skeleton3D
 	_model = _giant.get_node(MODEL_PATH) as Node3D
 	_bone_count = _skel.get_bone_count()

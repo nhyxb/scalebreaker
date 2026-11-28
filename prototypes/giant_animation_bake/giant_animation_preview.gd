@@ -1,6 +1,6 @@
 extends Node3D
 ## Standalone preview for the baked giant animation library
-## (res://prototypes/giant_animation_bake/giant_actions.res, produced by tools/bake_giant_animations.gd).
+## (giant_actions.res in this directory, produced by bake_giant_animations.gd).
 ##
 ## Unlike tests/sit_crush_preview.gd this scene never calls the procedural IK: every pose
 ## comes out of the AnimationPlayer, so it doubles as proof that the exported clips are
@@ -53,14 +53,14 @@ var _loop_button: Button
 
 
 func _ready() -> void:
+	# Retarget after the AnimationPlayer has updated the driver.
+	process_priority = 1
 	_build_environment()
 	_build_ground()
 	_build_giant()
 	_build_camera()
 	_build_ui()
 	select_clip(current_clip)
-	player.play(&"giant/" + String(CLIP_TITLES.get(current_clip, current_clip)))
-	player.seek(0.0, true)
 	if "--shots" in OS.get_cmdline_user_args():
 		_capture_shots.call_deferred()
 
@@ -168,7 +168,7 @@ func _build_giant() -> void:
 	giant = GIANT_SCENE.instantiate() as CharacterBody3D
 	giant.name = "Giant"
 	add_child(giant)
-	giant.call("_set_skin", &"Kawaii")
+	giant.call("_set_skin", &"Snow Fox")
 	giant.velocity = Vector3(0.0, -2.0, 0.0)
 	giant.move_and_slide()
 	giant.global_position.y = 0.0
@@ -287,7 +287,10 @@ func select_clip(clip: StringName, start_time := 0.0) -> void:
 
 func toggle_play() -> void:
 	_paused = not _paused
-	player.paused = _paused
+	if _paused:
+		player.pause()
+	else:
+		player.play()
 	_play_button.text = "继续 [Space]" if _paused else "暂停 [Space]"
 
 
@@ -331,6 +334,8 @@ func _process(delta: float) -> void:
 			"暂停" if _paused else "播放中",
 			CLIP_TITLES.get(current_clip, current_clip),
 		]
+	giant._active_skin.follow_pose()
+	giant._pin_skin_feet()
 	_update_camera()
 
 

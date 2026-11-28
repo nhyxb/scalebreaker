@@ -10,8 +10,7 @@
 - 产物：`giant_actions.res`，四段剪辑 `turn_180 / sit_crush / sit_idle / turn_then_sit`。
 
 注意：
-- 烘焙按 Kawaii 默认骨架采样；Hina / Chibi Catgirl 皮肤仍走程序化路径（坐姿贴地依赖各自
-  `pelvis_height_ratio`）。
+- 烘焙按隐藏的 Kawaii 驱动骨架采样，预览把骨骼姿态传给 Snow Fox。
 - 只驱动 `Model` 与骨骼，不碰 `CharacterBody3D` 的 transform；转身被折进 `Model` 旋转，
   所以播放时角色碰撞体朝向不变。
 - 正式玩法目前仍直接调用 `giant_visual.gd` 的程序化接口，没有引用这个资源；改动作时间轴

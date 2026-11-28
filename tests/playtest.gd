@@ -883,7 +883,7 @@ func _walking_attack() -> void:
 	var current := _round()
 	var giant := _actor(1)
 	var target: Node3D = current.get_node("District/Targets/DockPress3")
-	giant.call("_set_skin", &"Kawaii")
+	giant.call("_set_skin", &"Snow Fox")
 	FootfallFixture.face(current, giant, 0.0)
 	giant.position = target.position + Vector3(0.0, 0.02, float(target.footprint.z) * 0.5 + 4.0)
 	await _ticks(6)
@@ -1583,7 +1583,7 @@ func _giant_sandbox() -> void:
 
 	# Place the actor on the street-facing side of each core building to exercise
 	# actual impact detection against all footprints in the central harbor.
-	giant.call("_set_skin", &"Kawaii")
+	giant.call("_set_skin", &"Snow Fox")
 	var targets: Node = current.get_node("District/Targets")
 	for building_name: StringName in CORE_BUILDINGS:
 		var target: Node3D = targets.get_node(NodePath(building_name))
@@ -2709,6 +2709,11 @@ func _desk_hazards_finger_poke() -> void:
 	# natural elbow bend, smooth gesture interpolation (0 -> 1) and immediate Phase 4 AI evasion.
 	var rival: CharacterBody3D = round.get_node("OtherGiants").get_child(0) as CharacterBody3D
 	var target: Vector3 = s_start.target
+	var player: CharacterBody3D = round.get_node("Giant")
+	# Keep the controlled actor outside both poke targets. A random player spawn in the
+	# impact radius can end the round and truncate the placeholder phase sequence.
+	var safe_z := -500.0 if target.z >= 0.0 else 500.0
+	player.global_position = Vector3(0.0, 0.05, safe_z)
 	rival.global_position = Vector3(target.x + 28.0, 0.05, target.z)
 	var ai_evaded := false
 	var saw_raise_mid_blend := false

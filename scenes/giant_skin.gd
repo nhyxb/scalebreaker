@@ -32,35 +32,6 @@ var _pelvis_height_ratio := 1.0
 @abstract func configure(driver: Skeleton3D) -> void
 
 
-func _load_model(asset: PackedScene) -> void:
-	var model := asset.instantiate()
-	skeleton = model.find_child("Skeleton3D", true, false) as Skeleton3D
-	var rig_transform := skeleton.transform
-	var ancestor := skeleton.get_parent() as Node3D
-	while ancestor != null:
-		rig_transform = ancestor.transform * rig_transform
-		ancestor = ancestor.get_parent() as Node3D
-	skeleton.owner = null
-	for child in skeleton.find_children("*", "", true, false):
-		child.owner = null
-	skeleton.get_parent().remove_child(skeleton)
-	skeleton.transform = rig_transform
-	add_child(skeleton)
-	model.free()
-	for child in skeleton.get_children():
-		if child is MeshInstance3D:
-			meshes.append(child)
-
-
-func _configure_visibility(head: StringName, heads: Array[StringName], bodies: Array[StringName]) -> void:
-	head_bone = head
-	for mesh in meshes:
-		if mesh.name in heads:
-			head_parts.append(mesh)
-		elif mesh.name in bodies:
-			body_meshes[mesh] = mesh.mesh
-
-
 func _configure_pose(driver: Skeleton3D, mapping: Dictionary, alignments: Dictionary,
 		yaw_alignments: Dictionary = {}) -> void:
 	_driver = driver
@@ -140,24 +111,6 @@ const ANIME_SPECULAR := 0.16
 const ANIME_DEFAULT_TINT := Color(0.88, 0.88, 0.90)
 const ANIME_EYE_TINT := Color(0.95, 0.95, 0.96)
 const ANIME_OUTLINE_TINT := Color(0.75, 0.75, 0.75)
-
-
-## Converts imported KHR_materials_unlit / overly hot character materials to soft matte PBR
-## (roughness ~0.89, specular ~0.16, gently tempered whites) so faces and white outfits read
-## cleanly under AGX sunlight and respond naturally to dusk and night lighting.
-static func shade_anime_materials(target_meshes: Array[MeshInstance3D],
-		tint_fn: Callable = Callable(),
-		diffuse_mode := BaseMaterial3D.DIFFUSE_BURLEY,
-		roughness := ANIME_ROUGHNESS,
-		specular := ANIME_SPECULAR) -> void:
-	for mesh in target_meshes:
-		if mesh == null or mesh.mesh == null:
-			continue
-		for surface in mesh.mesh.get_surface_count():
-			var mat := mesh.mesh.surface_get_material(surface) as StandardMaterial3D
-			if mat == null:
-				continue
-			mesh.set_surface_override_material(surface, matte_material(mat, tint_fn, diffuse_mode, roughness, specular))
 
 
 static func matte_material(material: StandardMaterial3D, tint_fn: Callable = Callable(),

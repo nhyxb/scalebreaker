@@ -23,10 +23,17 @@ class Sole:
 	var bone_center: Vector3
 
 
+class SharedResources:
+	var shaded_meshes: Dictionary[ArrayMesh, ArrayMesh] = {}
+	var first_person_meshes: Dictionary[NodePath, ArrayMesh] = {}
+	var soles: Array[Sole] = []
+
+
 var avatar: Loader.Avatar
+var crown_height := 0.0
+var shared_resources := SharedResources.new()
 var soles: Array[Sole] = []
 var _first_person_only: Array[MeshInstance3D] = []
-var _first_person_bodies: Dictionary[MeshInstance3D, ArrayMesh] = {}
 
 
 func configure(driver: Skeleton3D) -> void:
@@ -39,11 +46,16 @@ func configure(driver: Skeleton3D) -> void:
 	if avatar.legacy:
 		rotation.y = PI # VRM 0.x faces -Z, VRM 1.0 and the driver face +Z.
 	_fit_height()
+	# Calibration is shared by actors, so sample the avatar before applying a live driver pose.
+	if shared_resources.soles.is_empty():
+		_measure_soles(avatar.bones)
+		shared_resources.soles = soles
+	else:
+		soles = shared_resources.soles
 	_retarget(driver, avatar.bones, avatar.legacy)
 	_configure_avatar_visibility(avatar.first_person)
-	_shade_vrm_materials()
+	_apply_materials()
 	follow_pose()
-	_measure_soles(avatar.bones)
 
 
 func _fit_height() -> void:
@@ -54,6 +66,8 @@ func _fit_height() -> void:
 		var bounds: AABB = (world_to_skin * mesh.global_transform) * mesh.get_aabb()
 		bottom = minf(bottom, bounds.position.y)
 		top = maxf(top, bounds.end.y)
+	if crown_height > bottom and crown_height > 0.0:
+		top = crown_height
 	if is_finite(bottom) and is_finite(top) and top - bottom > 0.001:
 		var fit := DRIVER_HEIGHT / (top - bottom)
 		scale = Vector3.ONE * fit
@@ -96,14 +110,17 @@ func _retarget(driver: Skeleton3D, bones: Dictionary, legacy := false) -> void:
 	_configure_pose(driver, mapping, alignments, yaw_slots)
 
 
-func _shade_vrm_materials(tint := Callable(), diffuse := BaseMaterial3D.DIFFUSE_BURLEY,
-		convert_all := false, shared: Dictionary = {}) -> void:
+func _apply_materials() -> void:
+	_shade_vrm_materials()
+
+
+func _shade_vrm_materials(tint := Callable(), convert_all := false) -> void:
 	for mesh in meshes:
 		var source := mesh.mesh as ArrayMesh
 		if source == null:
 			continue
-		var shaded: ArrayMesh = shared.get(source)
-		if shaded == null:
+		if not shared_resources.shaded_meshes.has(source):
+			var shaded: ArrayMesh
 			for surface in source.get_surface_count():
 				var material := source.surface_get_material(surface) as StandardMaterial3D
 				if material == null:
@@ -113,9 +130,9 @@ func _shade_vrm_materials(tint := Callable(), diffuse := BaseMaterial3D.DIFFUSE_
 					continue
 				if shaded == null:
 					shaded = source.duplicate() as ArrayMesh
-				shaded.surface_set_material(surface, matte_material(material, tint, diffuse))
-			if shaded != null:
-				shared[source] = shaded
+				shaded.surface_set_material(surface, matte_material(material, tint))
+			shared_resources.shaded_meshes[source] = shaded
+		var shaded := shared_resources.shaded_meshes[source]
 		if shaded != null:
 			mesh.mesh = shaded
 			if body_meshes.has(mesh):
@@ -154,14 +171,17 @@ func _bone_attachment(node: Node3D) -> BoneAttachment3D:
 func set_first_person(enabled: bool) -> void:
 	var head := skeleton.find_bone(head_bone)
 	for body in body_meshes:
-		if enabled and not _first_person_bodies.has(body):
-			var cropped := _crop_head(body.skin, body_meshes[body], head)
-			if cropped == null:
+		var source := body_meshes[body]
+		var path := get_path_to(body)
+		if enabled and not shared_resources.first_person_meshes.has(path):
+			shared_resources.first_person_meshes[path] = _crop_head(body.skin, source, head)
+		var cropped: ArrayMesh = shared_resources.first_person_meshes.get(path)
+		if cropped == null:
+			# Entirely head-bound meshes still cast their complete shadow.
+			if enabled and not head_parts.has(body):
 				head_parts.append(body)
-			_first_person_bodies[body] = cropped
-		# Keep fully head-bound meshes intact for their shadows.
-		if _first_person_bodies.get(body) != null:
-			body.mesh = _first_person_bodies[body] if enabled else body_meshes[body]
+		else:
+			body.mesh = cropped if enabled else source
 	for part in head_parts:
 		part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY if enabled \
 				else GeometryInstance3D.SHADOW_CASTING_SETTING_ON

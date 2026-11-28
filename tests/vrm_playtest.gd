@@ -1,8 +1,9 @@
 extends SceneTree
-## Runtime importer, picker-to-round workflow, and the built-in Snow Fox regression.
+## Runtime importer, picker-to-round workflow, and all four built-in VRM skins.
 
 const Loader := preload("res://scenes/vrm_loader.gd")
 const Library := preload("res://scenes/vrm_library.gd")
+const BuiltinSkins := preload("res://scenes/builtin_vrm_skins.gd")
 const MAIN := preload("res://scenes/main.tscn")
 const GIANT := preload("res://scenes/giant.tscn")
 
@@ -20,7 +21,7 @@ func _run() -> void:
 		quit(2)
 		return
 	var args := OS.get_cmdline_user_args()
-	var source := args[0] if not args.is_empty() else "res://assets/characters/snow_fox.glb"
+	var source := args[0] if not args.is_empty() else "res://assets/characters/vrm/snow_fox.vrm"
 	var bytes := Loader.read(source)
 	var avatar := Loader.decode(bytes)
 	_check(avatar.error.is_empty(), "VRM 1.0 loads via FileAccess and GLTFDocument: " + avatar.error)
@@ -94,14 +95,25 @@ func _run() -> void:
 func _check_pose(avatar: Loader.Avatar, legacy: Loader.Avatar) -> void:
 	var giant := GIANT.instantiate()
 	root.add_child(giant)
-	for skin_name: StringName in [&"Snow Fox", &"Custom VRM"]:
+	var driver: Skeleton3D = giant.get_node("Model/metarig/Skeleton3D")
+	_check(driver.get_bone_count() == 115 and driver.get_child_count() == 0,
+			"Kawaii contributes only its driver skeleton")
+	# Authored height in source model units, with the three new skins measured to the crown.
+	var heights := {&"Snow Fox": 1.452811, &"つらら": 1.286142, &"witch": 1.512303,
+		&"nekomimi": 1.433454, &"Custom VRM": 1.452811}
+	_check(BuiltinSkins.SKINS.size() == heights.size() - 1, "The built-in catalog has exactly four entries")
+	for skin_name: StringName in heights:
 		giant._set_skin(skin_name, avatar if skin_name == &"Custom VRM" else null)
 		giant.show_motion(0.0, -1.0, 0.0)
 		var skin: Node3D = giant._active_skin
-		_check(absf(skin.scale.y * 1.45281 - 1.7047) < 0.002, "%s fits the driver height" % skin_name)
+		_check(giant.skin_name == skin_name and absf(skin.scale.y * float(heights[skin_name]) - 1.7047) < 0.002,
+				"%s fits the driver height" % skin_name)
+		if skin_name not in [&"Snow Fox", &"Custom VRM"]:
+			_check(skin.avatar.display_name == String(skin_name), "%s uses its VRM metadata title" % skin_name)
 		_check(skin.soles.size() == 2 and skin.soles[0] != null and skin.soles[1] != null
 				and skin.soles[0].outline.size() >= 8 and skin.soles[1].outline.size() >= 8,
 				"%s builds both convex shoe outlines" % skin_name)
+		_check(_shoes_touch_ground(skin), "%s rests both skinned shoes on the ground in idle" % skin_name)
 		var body := skin.skeleton.find_child("Body", true, false) as MeshInstance3D
 		var full := body.mesh
 		var shoe := _shoe_material(full)
@@ -109,15 +121,28 @@ func _check_pose(avatar: Loader.Avatar, legacy: Loader.Avatar) -> void:
 				and not shoe.emission_enabled and shoe.roughness > 0.8,
 				"%s tempers the shoe material" % skin_name)
 		giant.set_first_person(true)
-		var head := skin.skeleton.find_child("Hair", true, false) as MeshInstance3D
+		var hair := skin.skeleton.find_child("Hair", true, false) as MeshInstance3D
+		var face := skin.skeleton.find_child("Face", true, false) as MeshInstance3D
 		_check(body.mesh != full and _shoe_material(body.mesh) == shoe
-				and head.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY,
-				"%s crops head geometry while leaving the visible shoes and head shadows" % skin_name)
+				and hair.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+				and face.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY,
+				"%s crops the head and hair and retains visible shoes and head shadows" % skin_name)
+		if skin_name in [&"つらら", &"nekomimi"]:
+			_check(_material_matching(full, "CatEar") != null and _material_matching(body.mesh, "CatEar") == null,
+					"%s crops the ears embedded in the body mesh" % skin_name)
 		giant.set_first_person(false)
-		_check(body.mesh == full and head.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_ON,
+		_check(body.mesh == full and hair.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_ON,
 				"%s restores the complete third-person mesh" % skin_name)
+		if skin_name != &"Custom VRM":
+			for frame in 45:
+				giant.show_sit_idle(1.0 / 60.0, false)
+			_check(_shoes_touch_ground(skin), "%s rests both skinned shoes on the ground while seated" % skin_name)
+			giant.finish_sit_idle()
+			giant.free()
+			giant = GIANT.instantiate()
+			root.add_child(giant)
 	if legacy.scene != null:
-		giant._set_skin(&"Kawaii")
+		giant._set_skin(&"Snow Fox")
 		giant._set_skin(&"Custom VRM", legacy)
 		var skin: Node3D = giant._active_skin
 		var rig: Skeleton3D = skin.skeleton
@@ -130,11 +155,33 @@ func _check_pose(avatar: Loader.Avatar, legacy: Loader.Avatar) -> void:
 
 
 func _shoe_material(mesh: Mesh) -> StandardMaterial3D:
+	return _material_matching(mesh, "Shoes")
+
+
+func _material_matching(mesh: Mesh, fragment: String) -> StandardMaterial3D:
 	for index in mesh.get_surface_count():
 		var material := mesh.surface_get_material(index) as StandardMaterial3D
-		if material != null and material.resource_name.contains("Shoes"):
+		if material != null and material.resource_name.contains(fragment):
 			return material
 	return null
+
+
+func _shoes_touch_ground(skin: Node3D) -> bool:
+	var rig: Skeleton3D = skin.skeleton
+	var bones: Dictionary = skin.avatar.bones
+	var feet := PackedInt32Array([rig.find_bone(bones["leftFoot"]), rig.find_bone(bones["rightFoot"])])
+	var points: Array[PackedVector3Array] = [PackedVector3Array(), PackedVector3Array()]
+	for mesh: MeshInstance3D in skin.meshes:
+		if mesh.skin != null and mesh.get_node_or_null(mesh.skeleton) == rig:
+			skin._collect_foot_vertices(mesh, feet, points)
+	for sole_points in points:
+		var lowest := INF
+		for point in sole_points:
+			lowest = minf(lowest, rig.to_global(point).y)
+		# At 25.2 m height, allow the skinned surface 0.0014 of actor height around its contact plane.
+		if absf(lowest) > 0.035:
+			return false
+	return true
 
 
 func _legacy_fixture(bytes: PackedByteArray) -> PackedByteArray:

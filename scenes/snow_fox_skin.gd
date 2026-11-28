@@ -1,9 +1,5 @@
 extends "res://scenes/vrm_skin.gd"
-## Snow fox (VRoid/VRM humanoid) giant skin: retargets J_Bip_* bones onto the Kawaii
-## driver, re-shades the MToon/unlit materials, and swings hair + fox tail from the
-## giant's existing two-layer springs (no physics bodies, no skirt drive).
-
-const MODEL := preload("res://assets/characters/snow_fox.glb")
+## Snow Fox keeps its material tints and hair/tail springs on the shared VRM rig.
 
 # Unlit MToon base color clips into flat chalky white under sunlight (especially with
 # DIFFUSE_TOON's hard step). Use soft Burley matte PBR (roughness ~0.89, specular ~0.16)
@@ -33,11 +29,6 @@ class SecondaryChain:
 	var phase := 0.0
 
 
-static var _sole_calibration: Array[Sole] = []
-static var _shaded_meshes: Dictionary = {}
-
-var diffuse_mode := BaseMaterial3D.DIFFUSE_BURLEY
-
 var _chains: Array[SecondaryChain] = []
 var _sec_ready := false
 var _sec_time := 0.0
@@ -49,38 +40,13 @@ var _sec_rot := 0.0
 var _sec_tip_rot := 0.0
 var _sec_head_tilt := 0.0
 
-const VRM_BONES := {
-	"hips": "J_Bip_C_Hips", "spine": "J_Bip_C_Spine", "chest": "J_Bip_C_Chest",
-	"upperChest": "J_Bip_C_UpperChest", "neck": "J_Bip_C_Neck", "head": "J_Bip_C_Head",
-}
-
-
 func configure(driver: Skeleton3D) -> void:
-	_load_model(MODEL)
-	# The body contains a scalp and the back hair, so it also needs a first-person crop.
-	_configure_visibility(&"J_Bip_C_Head", [&"Face", &"Hair"], [&"Body"])
-	_fit_height()
-	var bones := VRM_BONES.duplicate()
-	for side in ["left", "right"]:
-		var prefix := "J_Bip_L_" if side == "left" else "J_Bip_R_"
-		for limb: String in LIMBS:
-			bones[side + limb] = prefix + ("ToeBase" if limb == "Toes" else limb)
-		for digit: String in FINGERS:
-			var segments := ["Proximal", "Intermediate", "Distal"]
-			if digit == "Thumb":
-				segments = ["Metacarpal", "Proximal", "Distal"]
-			for index in segments.size():
-				bones[side + digit + segments[index]] = prefix + digit + str(index + 1)
-
-	_shade_vrm_materials(material_tint, diffuse_mode, true, _shaded_meshes)
-	_retarget(driver, bones)
-	if _sole_calibration.is_empty():
-		follow_pose()
-		_measure_soles(bones)
-		_sole_calibration = soles
-	else:
-		soles = _sole_calibration
+	super.configure(driver)
 	_init_secondary_chains()
+
+
+func _apply_materials() -> void:
+	_shade_vrm_materials(material_tint, true)
 
 
 # Optional secondary-motion hook fed by giant_visual._update_hair().
@@ -124,8 +90,8 @@ static func _matches_hint(upper: String, hints: Array) -> bool:
 
 
 func _init_secondary_chains() -> void:
-	var head := skeleton.find_bone("J_Bip_C_Head")
-	var hips := skeleton.find_bone("J_Bip_C_Hips")
+	var head := skeleton.find_bone(avatar.bones["head"])
+	var hips := skeleton.find_bone(avatar.bones["hips"])
 	var hair_index := 0
 	for bone in skeleton.get_bone_count():
 		var bone_name := skeleton.get_bone_name(bone)

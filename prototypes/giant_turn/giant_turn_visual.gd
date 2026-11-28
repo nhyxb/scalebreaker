@@ -54,12 +54,8 @@ const HAIR_SIDE_L := 1
 const HAIR_SIDE_R := 2
 const HAIR_BACK := 3
 
-const GiantSkin := preload("res://scenes/giant_skin.gd")
-const SKINS := {
-	&"Kawaii": null,
-	&"Hina": preload("res://scenes/hina_skin.gd"),
-	&"Chibi Catgirl": preload("res://scenes/chibi_catgirl_skin.gd"),
-}
+const BuiltinSkins := preload("res://scenes/builtin_vrm_skins.gd")
+const VrmSkin := preload("res://scenes/vrm_skin.gd")
 
 const CORE_BONES := [
 	"spine", "spine.001", "spine.002", "spine.003", "spine.004",
@@ -137,8 +133,8 @@ class FootTrack:
 @onready var _skeleton: Skeleton3D = $Model/metarig/Skeleton3D
 @onready var _model: Node3D = $Model
 
-var skin_name: StringName = &"Kawaii"
-var _active_skin: GiantSkin
+var skin_name: StringName
+var _active_skin: VrmSkin
 var pace := 1.0
 var fixed_walk_tempo := false
 var size_scaled_walk := false
@@ -275,9 +271,6 @@ var _last_spine_s_curve := 0.0
 
 func _ready() -> void:
 	set_process(false)
-	for child in _model.get_children():
-		if child.name != &"metarig":
-			child.queue_free()
 	_model_base_yaw = _model.rotation.y
 	_model_base_scale = _model.scale.z
 
@@ -299,6 +292,7 @@ func _ready() -> void:
 
 	_ensure_turn_initialized()
 	reset_turn_state(global_position, global_rotation.y)
+	set_skin_by_name(BuiltinSkins.DEFAULT)
 
 
 func _ensure_turn_initialized() -> void:
@@ -316,18 +310,15 @@ func _ensure_turn_initialized() -> void:
 func set_skin_by_name(next: StringName) -> void:
 	if next == skin_name:
 		return
+	var skin := BuiltinSkins.create(next)
+	if skin == null:
+		return
 	if _active_skin != null:
 		_active_skin.free()
-		_active_skin = null
 	skin_name = next
-	var skin_script: Script = SKINS[next]
-	if skin_script != null:
-		_active_skin = skin_script.new()
-		_active_skin.name = next
-		_model.add_child(_active_skin)
-		_active_skin.configure(_skeleton)
-		_active_skin.follow_pose()
-	_skeleton.visible = _active_skin == null
+	_active_skin = skin
+	_model.add_child(skin)
+	skin.configure(_skeleton)
 
 
 func set_height_meters(height_m: float) -> void:

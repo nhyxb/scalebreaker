@@ -202,6 +202,6 @@ touch rust/src/lib.rs && cargo build --locked --manifest-path rust/Cargo.toml --
 - `scenes/district_expansion.gd` 生成路网、建筑及随机出生候选点。`scenes/district.gd` 以固定距离控制游戏内的渲染区块，路面、地块和街景用分块 MultiMesh 合批。远处建筑会立即切换废墟碰撞，靠近时直接显示废墟。碰撞与 AI 视线查询独立于渲染。
 - 成长模式单独调整路面、路缘和广场铺装的渲染高度，并提供近距离纹理。角色与金币的物理坐标以地面碰撞高度为基准。低于 1 米时，巨人的贴地移动量和地面吸附距离随身高缩放，以稳定厘米级镜头。
 - `rust/src/` 包含回合流程、输入与角色控制、AI 寻路、踩踏和伤害规则。每帧由 `capture_pair_frames()` 缓存角色位置、碰撞半径、安全边距和步速，碰撞通过与接触踩踏两轮成对检查只读这份快照，并保持「移动前更新碰撞例外、移动和手部攻击后结算接触踩踏」的时序。`route.rs` 把每个障碍预先变换并分桶到它可能触及的寻路格，格点只检查身边障碍；AI 路线申请进入每帧 4 个、2.5 毫秒预算的队列，按角色序号轮转执行。玩家和镜头附近 120 米内的角色每帧更新程序化骨骼，120～240 米隔帧更新，更远的角色每三帧更新一次。Godot 场景负责地图、碰撞、镜头、骨骼动画、界面和效果。巨人的行走按实际运动距离推进步态，踩踏骨骼姿势与预警和命中时刻共用同一计时。
-- 玩家与 AI 巨人每次出生和复活时，从 Kawaii、Hina 和 Chibi Catgirl 中独立等概率抽取外观。`scenes/giant_visual.gd` 用 Kawaii 骨架计算程序化动作及脚、手落点，`scenes/giant_skin.gd` 在各模型的骨架坐标系中传递动作。Hina 需要从蒙皮数据恢复绑定姿势，Chibi Catgirl 需要把四肢接到随动作更新的变形骨骼上，手指沿用原模型姿势。新增外观时检查脚底高度、第一人称头部遮挡和受击闪光。
+- 玩家与 AI 巨人开局时各自等概率抽取一套内置皮肤，复活沿用本局外观。内置皮肤和玩家导入共用 `scenes/vrm_loader.gd`、`scenes/vrm_skin.gd`。隐藏的 Kawaii 骨架（`scenes/kawaii_driver.tscn`）驱动动作和落点。内置档案位于 `assets/characters/vrm/`，由 `scenes/builtin_vrm_skins.gd` 登记。新增皮肤时检查原始网格的鞋底和头顶高度，确认帽子、耳饰等配件不会影响身高，并验证走路、坐姿和第一人称裁切。
 - 道路使用 Breakwater District 的资源。`scenes/historic_buildings.gd` 生成旧港区三种建筑的低模外观和低模废墟。可行走的碰撞高度图位于 `assets/district/ruin_collision/`，与建筑视觉资源独立。
-- `assets/characters/` 保留原始 GLB。Kawaii 巨人来自 `/home/nxneym/Downloads/kawaii/Anime+Girl+Kawaii.glb`，Hina 和 Chibi Catgirl 来自 `/home/nxneym/Downloads/fab/`，Kenney 人类来自 `/home/nxneym/Downloads/prototype/human_kenney.glb`。
+- 内置 VRM 为 Snow Fox（pixiv VRoid Project，`AvatarSample_D`）、つらら（あわ）、witch（siroihakumai）和 nekomimi（moriowo）。授权信息保留在各文件的 VRM 元数据中。Yumeka 在发行包中走占位回退，授权本地模型由 Git 和导出预设排除。
