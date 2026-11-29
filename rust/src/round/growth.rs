@@ -956,15 +956,10 @@ impl HarborRound {
             })
             .collect();
         let humans: Vec<_> = self
-            .evacuating_human()
-            .into_iter()
-            .chain(
-                self.civilians
-                    .iter()
-                    .filter(|npc| npc.remove_in.is_none())
-                    .map(|npc| &npc.body),
-            )
-            .map(|body| body.get_global_position())
+            .civilians
+            .iter()
+            .filter(|npc| npc.remove_in.is_none())
+            .map(|npc| npc.body.get_global_position())
             .collect();
         move |point, outside_footfall_range| {
             point.x.abs().max(point.z.abs()) + clearance < self.world_limit
@@ -1235,13 +1230,11 @@ impl HarborRound {
                         actor.body.get_global_position(),
                         GIANT_RADIUS * actor.scale + TOUCH_CRUSH_MARGIN,
                     )
-            }) || self
-                .human
-                .iter()
-                .any(|body| footprint.touches(body.get_global_position(), HUMAN_RADIUS + 0.1))
-                || self.civilians.iter().any(|npc| {
-                    footprint.touches(npc.body.get_global_position(), npc.size.radius + 0.1)
-                });
+            }) || self.human_observer.as_ref().is_some_and(|observer| {
+                footprint.touches(observer.get_global_position(), HUMAN_RADIUS + 0.1)
+            }) || self.civilians.iter().any(|npc| {
+                footprint.touches(npc.body.get_global_position(), npc.size.radius + 0.1)
+            });
             if occupied {
                 *deadline = self.building_clock + 1.0;
                 return true;

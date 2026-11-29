@@ -104,7 +104,7 @@ impl INode3D for HarborGame {
         self.settings = GameSettings::load(&self.settings_path);
         self.audio_settings = AudioSettings::load(&self.settings_path);
         self.apply_audio_settings();
-        self.apply_time_of_day(Mode::Human);
+        self.apply_time_of_day(Mode::Sandbox);
         if cfg!(target_os = "android") {
             self.base()
                 .get_node_as::<DirectionalLight3D>("Sun")
@@ -158,21 +158,14 @@ impl INode3D for HarborGame {
             return;
         }
         self.sync_view_fog();
-        let (outcome, snapshot, defeats) = {
+        let (snapshot, defeats) = {
             let mut round = self.round.as_mut().unwrap().bind_mut();
-            (
-                round.outcome_name(),
-                round.snapshot(),
-                round.take_growth_defeats(),
-            )
+            (round.snapshot(), round.take_growth_defeats())
         };
         let mut view = self.view();
         view.call("update_hud", &[snapshot.to_variant()]);
         if let Some(defeats) = defeats {
             view.call("announce_growth_defeats", &[defeats.to_variant()]);
-        }
-        if outcome != "playing" {
-            self.present(outcome);
         }
     }
 }
@@ -180,12 +173,8 @@ impl INode3D for HarborGame {
 #[godot_api]
 impl HarborGame {
     #[func]
-    fn start_mode(&mut self, giant: bool) {
-        if giant {
-            self.start_round(Mode::Sandbox, PlayerRole::Giant);
-        } else {
-            self.start_round(Mode::Human, PlayerRole::Evacuee);
-        }
+    fn start_sandbox(&mut self) {
+        self.start_round(Mode::Sandbox, PlayerRole::Giant);
     }
 
     #[func]
@@ -214,7 +203,7 @@ impl HarborGame {
         self.stop_gameplay_sfx();
         self.clear_map();
         let settings = self.settings[mode as usize];
-        let bedroom_far = self.configure_tabletop(mode, settings.map_side);
+        let bedroom_far = self.configure_tabletop(mode.uses_palm_tabletop(), settings.map_side);
         let mut round = self
             .round_scene
             .as_ref()
@@ -286,7 +275,7 @@ impl HarborGame {
         self.unpause_tree();
         self.stop_gameplay_sfx();
         self.clear_map();
-        self.configure_tabletop(Mode::Human, GameSettings::default().map_side);
+        self.configure_tabletop(false, GameSettings::default().map_side);
         let preview = self.district_scene.as_ref().unwrap().instantiate().unwrap();
         {
             let base = self.base_mut();
@@ -299,21 +288,6 @@ impl HarborGame {
     #[func]
     fn get_screen(&self) -> GString {
         self.screen.into()
-    }
-
-    #[func]
-    fn get_settings(&self, giant: bool) -> VarDictionary {
-        self.get_mode_settings(i32::from(giant))
-    }
-
-    #[func]
-    fn default_settings(&self) -> VarDictionary {
-        self.default_mode_settings(0)
-    }
-
-    #[func]
-    fn save_settings(&mut self, human: VarDictionary, giant: VarDictionary) -> bool {
-        self.save_mode_settings(human, giant, self.get_mode_settings(Mode::Growth as i32))
     }
 
     #[func]
@@ -331,21 +305,6 @@ impl HarborGame {
     #[func]
     fn invalid_setting(&self) -> GString {
         self.invalid_setting.clone()
-    }
-
-    #[func]
-    fn save_mode_settings(
-        &mut self,
-        human: VarDictionary,
-        giant: VarDictionary,
-        growth: VarDictionary,
-    ) -> bool {
-        self.save_all_mode_settings(
-            human,
-            giant,
-            growth,
-            self.get_mode_settings(Mode::Brawl as i32),
-        )
     }
 
     #[func]
@@ -377,25 +336,23 @@ impl HarborGame {
     #[func]
     fn save_all_mode_settings(
         &mut self,
-        human: VarDictionary,
         giant: VarDictionary,
         growth: VarDictionary,
         brawl: VarDictionary,
     ) -> bool {
-        self.save_all_settings(human, giant, growth, brawl, self.audio_settings.dictionary())
+        self.save_all_settings(giant, growth, brawl, self.audio_settings.dictionary())
     }
 
     #[func]
     fn save_all_settings(
         &mut self,
-        human: VarDictionary,
         giant: VarDictionary,
         growth: VarDictionary,
         brawl: VarDictionary,
         audio: VarDictionary,
     ) -> bool {
         self.invalid_setting = GString::new();
-        let values = [human, giant, growth, brawl];
+        let values = [giant, growth, brawl];
         let mut settings = self.settings;
         for (mode, values) in Mode::ALL.into_iter().zip(&values) {
             let (decoded, invalid) = GameSettings::from_dictionary(values, mode);
@@ -419,7 +376,7 @@ impl HarborGame {
         let active_mode = self
             .round
             .as_ref()
-            .map_or(Mode::Human, |round| round.bind().mode);
+            .map_or(Mode::Sandbox, |round| round.bind().mode);
         self.apply_time_of_day(active_mode);
         if let Some(round) = &mut self.round {
             let mut round = round.bind_mut();
@@ -455,7 +412,7 @@ impl HarborGame {
         let mode = self
             .round
             .as_ref()
-            .map_or(Mode::Human, |round| round.bind().mode);
+            .map_or(Mode::Sandbox, |round| round.bind().mode);
         self.settings[mode as usize].time_of_day.as_str().into()
     }
 
@@ -466,13 +423,13 @@ impl HarborGame {
         }
     }
 
-    fn configure_tabletop(&self, mode: Mode, map_side: i32) -> f32 {
+    fn configure_tabletop(&self, palm: bool, map_side: i32) -> f32 {
         self.base()
             .get_node_as::<Node>("Skybox")
             .call(
                 "configure_tabletop",
                 &[
-                    mode.uses_palm_tabletop().to_variant(),
+                    palm.to_variant(),
                     (map_side as f32).to_variant(),
                 ],
             )
@@ -502,14 +459,14 @@ impl HarborGame {
 
     fn present(&mut self, screen: &'static str) {
         self.screen = screen;
-        let (mode, player) =
-            self.round
-                .as_mut()
-                .map_or((Mode::Human, PlayerRole::Evacuee), |round| {
-                    let mut round = round.bind_mut();
-                    round.clear_touch();
-                    (round.mode, round.player)
-                });
+        let (mode, player) = self
+            .round
+            .as_mut()
+            .map_or((Mode::Sandbox, PlayerRole::Giant), |round| {
+                let mut round = round.bind_mut();
+                round.clear_touch();
+                (round.mode, round.player)
+            });
         let mouse_mode = if screen == "playing"
             && !cfg!(target_os = "android")
             && DisplayServer::singleton().window_is_focused()

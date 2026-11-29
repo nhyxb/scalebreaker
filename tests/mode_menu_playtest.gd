@@ -17,24 +17,25 @@ func _run() -> void:
 	var game := current_scene
 	var harbor := _button(&"HarborEntry")
 	var bedroom := _button(&"BedroomEntry")
-	var human := _button(&"HumanMode")
+	var sandbox := _button(&"SandboxMode")
 	_expect(harbor.is_visible_in_tree() and bedroom.is_visible_in_tree()
-		and not human.is_visible_in_tree() and not _button(&"BedroomPlay").is_visible_in_tree(),
+		and not sandbox.is_visible_in_tree() and not _button(&"BedroomPlay").is_visible_in_tree()
+		and _button(&"HumanMode") == null,
 		"first menu shows the two entries")
 	harbor.pressed.emit()
-	for mode in [&"HumanMode", &"SandboxMode", &"GrowthMode", &"BrawlMode"]:
+	for mode in [&"SandboxMode", &"GrowthMode", &"BrawlMode"]:
 		_expect(_button(mode).is_visible_in_tree(), "%s is available in the harbor submenu" % mode)
 	_expect(not bedroom.is_visible_in_tree(), "bedroom entry belongs to the first menu")
-	human.pressed.emit()
+	sandbox.pressed.emit()
 	_expect(game.get_screen() == "playing", "harbor submenu starts an existing mode")
 	game.show_menu()
-	_expect(human.is_visible_in_tree(), "leaving a harbor round reopens its submenu")
+	_expect(sandbox.is_visible_in_tree(), "leaving a harbor round reopens its submenu")
 	_button(&"GrowthMode").pressed.emit()
 	_expect(game.get_screen() == "menu" and _button(&"GrowthGiant").is_visible_in_tree()
 		and _button(&"GrowthSpectator").is_visible_in_tree() and _button(&"GrowthHuman").is_visible_in_tree(),
 		"Growth opens its own three-role menu")
 	await _press_key(KEY_ESCAPE)
-	_expect(human.is_visible_in_tree() and not _button(&"GrowthHuman").is_visible_in_tree(),
+	_expect(sandbox.is_visible_in_tree() and not _button(&"GrowthHuman").is_visible_in_tree(),
 		"Escape from the growth menu returns to the harbor menu")
 	await _press_key(KEY_ESCAPE)
 	_expect(bedroom.is_visible_in_tree(), "Escape returns to the first menu")

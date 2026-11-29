@@ -557,7 +557,7 @@ func _main_world_player() -> Node3D:
 		var round := (scene_root as Node).get_node_or_null("MapSlot/Round")
 		if round == null:
 			continue
-		var human := round.get_node_or_null("Human")
+		var human := round.get_node_or_null("HumanObserver")
 		if human != null:
 			return human as Node3D
 		return round.get_node_or_null("Giant") as Node3D

@@ -31,7 +31,7 @@ const GROUPS := [
 	{"id": "revive", "title": "复活"},
 ]
 
-const ALL_MODES := [0, 1, 2, 3]
+const ALL_MODES := [0, 1, 2]
 
 const OPTIONS := [
 	# --- 画面与声音（全局只设一次） -----------------------------------------
@@ -89,7 +89,7 @@ const OPTIONS := [
 	},
 	{
 		"key": "random_start", "label": "随机开局", "hint": "开局身高在范围内随机，不然全员用初始身高。",
-		"kind": "toggle", "modes": [2, 3],
+		"kind": "toggle", "modes": [1, 2],
 		"page": PAGE_GAMEPLAY, "group": "map", "apply": APPLY_NEXT,
 	},
 	{
@@ -97,17 +97,17 @@ const OPTIONS := [
 		"hint": "开局时每个巨人的身高。",
 		"kind": "number", "step": 0.1, "suffix": " 米",
 		"page": PAGE_GAMEPLAY, "group": "map", "apply": APPLY_NEXT,
-		"requires": {"key": "random_start", "equals": false, "modes": [3]},
+		"requires": {"key": "random_start", "equals": false, "modes": [2]},
 	},
 	{
 		"key": "start_min_height", "label": "开局最低身高", "hint": "大乱斗随机开局的下限。",
-		"kind": "number", "step": 0.1, "suffix": " 米", "modes": [3], "advanced": true,
+		"kind": "number", "step": 0.1, "suffix": " 米", "modes": [2], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "map", "apply": APPLY_NEXT,
 		"requires": {"key": "random_start", "equals": true},
 	},
 	{
 		"key": "start_max_height", "label": "开局最高身高", "hint": "大乱斗随机开局的上限。",
-		"kind": "number", "step": 0.1, "suffix": " 米", "modes": [3], "advanced": true,
+		"kind": "number", "step": 0.1, "suffix": " 米", "modes": [2], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "map", "apply": APPLY_NEXT,
 		"requires": {"key": "random_start", "equals": true},
 	},
@@ -119,8 +119,8 @@ const OPTIONS := [
 	},
 	{
 		"key": "desk_hazards", "label": "桌面天灾事件",
-		"hint": "开启后，桌边超巨少女会每隔 45–90 秒随机伸手点戳微缩城区；局内按 F8 可立即触发测试（人类撤离模式不触发）。",
-		"kind": "toggle", "modes": [1, 2, 3],
+		"hint": "开启后，桌边超巨少女会每隔 45–90 秒随机伸手点戳微缩城区；局内按 F8 可立即触发测试。",
+		"kind": "toggle", "modes": [0, 1, 2],
 		"page": PAGE_GAMEPLAY, "group": "map", "apply": APPLY_LIVE,
 	},
 
@@ -159,18 +159,18 @@ const OPTIONS := [
 	},
 	{
 		"key": "base_health", "label": "基础生命", "hint": "1 厘米高时的生命值，随身高等比放大。",
-		"kind": "number", "step": 1.0, "modes": [2, 3], "advanced": true,
+		"kind": "number", "step": 1.0, "modes": [1, 2], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "giant", "apply": APPLY_NEXT,
 	},
 	{
 		"key": "base_attack", "label": "基础攻击", "hint": "1 厘米高时的攻击力，随身高等比放大。",
-		"kind": "number", "step": 1.0, "modes": [2, 3], "advanced": true,
+		"kind": "number", "step": 1.0, "modes": [1, 2], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "giant", "apply": APPLY_NEXT,
 	},
 	{
 		"key": "attack_height", "label": "开局巨人门槛",
 		"hint": "初始身高低于此值时，以 1.8 米人类开局。集齐 10 等值金币变身 40 米。",
-		"kind": "number", "step": 0.01, "suffix": " 米", "modes": [2], "advanced": true,
+		"kind": "number", "step": 0.01, "suffix": " 米", "modes": [1], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "giant", "apply": APPLY_NEXT,
 	},
 	{
@@ -217,7 +217,7 @@ const OPTIONS := [
 	# --- 人类与行人 ---------------------------------------------------------
 	{
 		"key": "human_speed", "label": "人类速度",
-		"hint": "撤离玩家、行人和成长模式人类阶段共用的移动倍率；巨人阶段不受影响。",
+		"hint": "行人、成长模式人类阶段和人类观察者共用的移动倍率；巨人阶段不受影响。",
 		"kind": "number", "step": 0.1, "suffix": " 倍",
 		"page": PAGE_GAMEPLAY, "group": "humans", "apply": APPLY_LIVE,
 	},
@@ -225,17 +225,17 @@ const OPTIONS := [
 	# two modes that actually spawn them. The save keys are untouched either way.
 	{
 		"key": "npc_initial", "label": "开局行人", "hint": "开局刷出多少普通行人。",
-		"kind": "number", "step": 1.0, "suffix": " 名", "integer": true, "modes": [0, 1],
+		"kind": "number", "step": 1.0, "suffix": " 名", "integer": true, "modes": [0],
 		"page": PAGE_GAMEPLAY, "group": "humans", "apply": APPLY_NEXT,
 	},
 	{
 		"key": "npc_respawn", "node": "NpcRespawn", "label": "持续刷新", "hint": "行人会不会持续补充。",
-		"kind": "toggle", "modes": [0, 1],
+		"kind": "toggle", "modes": [0],
 		"page": PAGE_GAMEPLAY, "group": "humans", "apply": APPLY_LIVE,
 	},
 	{
 		"key": "npc_interval", "label": "刷新间隔", "hint": "平均多久补一个行人。",
-		"kind": "number", "step": 0.5, "suffix": " 秒", "modes": [0, 1],
+		"kind": "number", "step": 0.5, "suffix": " 秒", "modes": [0],
 		"page": PAGE_GAMEPLAY, "group": "humans", "apply": APPLY_LIVE,
 		"requires": {"key": "npc_respawn", "equals": true},
 	},
@@ -249,61 +249,61 @@ const OPTIONS := [
 	# --- 金币与成长 ---------------------------------------------------------
 	{
 		"key": "coin_height", "label": "金币分界", "hint": "高过这个身高的巨人击倒对手掉落金币。",
-		"kind": "number", "step": 1.0, "suffix": " 米", "modes": [3],
+		"kind": "number", "step": 1.0, "suffix": " 米", "modes": [2],
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_LIVE,
 	},
 	{
 		"key": "coin_reward_rate", "label": "掉落比例", "hint": "掉落金币折算成身高的比例。",
-		"kind": "number", "step": 0.1, "suffix": " %", "percent": true, "modes": [3],
+		"kind": "number", "step": 0.1, "suffix": " %", "percent": true, "modes": [2],
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_LIVE,
 	},
 	{
 		"key": "coin_count", "label": "场上金币", "hint": "一局分布多少枚金币。",
-		"kind": "number", "step": 1.0, "suffix": " 枚", "integer": true, "modes": [2],
+		"kind": "number", "step": 1.0, "suffix": " 枚", "integer": true, "modes": [1],
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
 	},
 	{
 		"key": "coin_interval", "label": "金币寿命", "hint": "每枚金币的寿命在此时长的 0.6 至 1.5 倍之间。",
-		"kind": "number", "step": 0.5, "suffix": " 秒", "modes": [2], "advanced": true,
+		"kind": "number", "step": 0.5, "suffix": " 秒", "modes": [1], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
 	},
 	{
 		"key": "coin_growth_rate", "label": "金币成长",
 		"hint": "巨人阶段每捡一枚普通金币的身高增幅；高危、极危币按 2.5 / 5 倍折算。",
-		"kind": "number", "step": 1.0, "suffix": " %", "percent": true, "modes": [2], "advanced": true,
+		"kind": "number", "step": 1.0, "suffix": " %", "percent": true, "modes": [1], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
 	},
 	{
 		"key": "building_growth_rate", "label": "拆楼成长",
 		"hint": "巨人阶段每拆一栋楼的身高增幅；随机开局与身高分档仍会限制实际能长到的高度。",
-		"kind": "number", "step": 1.0, "suffix": " %", "percent": true, "modes": [2], "advanced": true,
+		"kind": "number", "step": 1.0, "suffix": " %", "percent": true, "modes": [1], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
 	},
 	{
 		"key": "height_bands", "label": "身高分档", "hint": "按档位限制同时段最高身高。",
-		"kind": "toggle", "modes": [2], "advanced": true,
+		"kind": "toggle", "modes": [1], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
 	},
 	{
 		"key": "band_start", "label": "分档起始", "hint": "第一档的身高。",
-		"kind": "number", "step": 1.0, "suffix": " 米", "integer": true, "modes": [2], "advanced": true,
+		"kind": "number", "step": 1.0, "suffix": " 米", "integer": true, "modes": [1], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
 		"requires": {"key": "height_bands", "equals": true},
 	},
 	{
 		"key": "band_step", "label": "分档间隔", "hint": "每档之间差多少。",
-		"kind": "number", "step": 1.0, "suffix": " 米", "integer": true, "modes": [2], "advanced": true,
+		"kind": "number", "step": 1.0, "suffix": " 米", "integer": true, "modes": [1], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
 		"requires": {"key": "height_bands", "equals": true},
 	},
 	{
 		"key": "building_respawn", "label": "建筑刷新", "hint": "被拆的楼会不会重新长回来。",
-		"kind": "toggle", "modes": [2, 3], "advanced": true,
+		"kind": "toggle", "modes": [1, 2], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
 	},
 	{
 		"key": "building_respawn_delay", "label": "刷新等待", "hint": "楼被拆后等多久重建。",
-		"kind": "number", "step": 1.0, "suffix": " 秒", "modes": [2, 3], "advanced": true,
+		"kind": "number", "step": 1.0, "suffix": " 秒", "modes": [1, 2], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
 		"requires": {"key": "building_respawn", "equals": true},
 	},
@@ -311,18 +311,18 @@ const OPTIONS := [
 	# --- 复活 ---------------------------------------------------------------
 	{
 		"key": "respawn_delay", "label": "复活等待", "hint": "巨人倒下后多久复活。",
-		"kind": "number", "step": 0.5, "suffix": " 秒", "modes": [2, 3],
+		"kind": "number", "step": 0.5, "suffix": " 秒", "modes": [1, 2],
 		"page": PAGE_GAMEPLAY, "group": "revive", "apply": APPLY_DEATH,
 	},
 	{
 		"key": "respawn_min_height", "label": "复活身高下限",
 		"hint": "复活时随机身高的下限，保证回来就能接战。",
-		"kind": "number", "step": 1.0, "suffix": " 米", "modes": [3], "advanced": true,
+		"kind": "number", "step": 1.0, "suffix": " 米", "modes": [2], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "revive", "apply": APPLY_RESPAWN,
 	},
 	{
 		"key": "respawn_max_height", "label": "复活身高上限", "hint": "复活时随机身高的上限。",
-		"kind": "number", "step": 1.0, "suffix": " 米", "modes": [3], "advanced": true,
+		"kind": "number", "step": 1.0, "suffix": " 米", "modes": [2], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "revive", "apply": APPLY_RESPAWN,
 	},
 ]

@@ -34,7 +34,7 @@ func _run() -> void:
 			_game.default_mode_settings(1), _game.default_mode_settings(2),
 			_game.default_mode_settings(3))
 	var begin := Time.get_ticks_usec()
-	_game.start_mode(true)
+	_game.start_sandbox()
 	var build_ms := (Time.get_ticks_usec() - begin) / 1000.0
 	await process_frame
 	var round_node := _game.get_node("MapSlot/Round")

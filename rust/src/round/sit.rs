@@ -17,7 +17,7 @@
 //! share `sit_center()`.
 
 use super::*;
-use crate::rules::{GIANT_START_HEIGHT, HUMAN_HEIGHT};
+use crate::rules::GIANT_START_HEIGHT;
 
 /// Mirrors SIT_CRUSH_DURATION / IMPACT_TIME / RISE_START in `giant_visual.gd`.
 const VISUAL_SECONDS: f32 = 4.80;
@@ -429,7 +429,7 @@ impl HarborRound {
             yaw: actor.body.get_rotation().y,
             radii: Vector2::splat(actor.sit_radius()),
         };
-        // Shares ground-strike damage for buildings, civilians, the evacuating
+        // Shares ground-strike damage for buildings, civilians and
         // player and the `GiantStrike` hand-off that applies rival damage.
         self.impact(actor, area, DefeatMethod::SitCrush);
     }
@@ -469,12 +469,6 @@ impl HarborRound {
             }
             accept(npc.position, HUMAN_RADIUS, npc.size.height);
         }
-        if let Some(body) = self.evacuating_human() {
-            let position = self
-                .evacuee_position
-                .unwrap_or_else(|| body.get_global_position());
-            accept(position, HUMAN_RADIUS, HUMAN_HEIGHT);
-        }
         count
     }
 
@@ -495,14 +489,6 @@ impl HarborRound {
             .any(|npc| npc.remove_in.is_none() && !npc.grabbed && near(npc.position))
         {
             return true;
-        }
-        if let Some(body) = self.evacuating_human() {
-            let point = self
-                .evacuee_position
-                .unwrap_or_else(|| body.get_global_position());
-            if near(point) {
-                return true;
-            }
         }
         false
     }

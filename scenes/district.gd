@@ -120,11 +120,8 @@ func _fit_core() -> void:
 
 	# The central east-west road stays available even when the outer avenue is cut off.
 	var marker_edge := play_edge - minf(4.0, play_edge * 0.25)
-	# Leave room for the evacuee's 0.42 m capsule on metre-scale maps.
+	# Leave room for a 0.42 m human capsule on metre-scale maps.
 	marker_edge = minf(marker_edge, play_edge - 0.43)
-	var exit: Vector3 = $Evacuation.position
-	if maxf(absf(exit.x), absf(exit.z)) + 3.0 > play_edge:
-		$Evacuation.position = Vector3(marker_edge, 0.0, 0.0)
 	$HumanSpawn.position.z = maxf($HumanSpawn.position.z, -marker_edge)
 	$GiantSpawn.position.z = minf($GiantSpawn.position.z, marker_edge)
 

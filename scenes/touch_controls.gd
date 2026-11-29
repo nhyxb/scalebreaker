@@ -9,8 +9,8 @@ const LOOK_GAIN := 1.65
 const PAPER := Color("#efeae0")
 const AMBER := Color("#eba930")
 const EVAC_GREEN := Color("#2ec995")
-const GROWTH_MODE := 2
-const BRAWL_MODE := 3
+const GROWTH_MODE := 1
+const BRAWL_MODE := 2
 
 var game: Node
 var label_font: Font
@@ -20,7 +20,7 @@ var bedroom_controls := false
 var can_use_hands := true
 var sitting := false
 var sit_ready := false
-var _allow_sprint := false
+var _allow_climb := false
 var _allow_giant := false
 var _move_id := -1
 var _look_id := -1
@@ -43,13 +43,13 @@ func _ready() -> void:
 	hide()
 
 
-func present(screen: String, new_mode: int, current_round: Node, allow_sprint: bool, allow_giant: bool) -> void:
+func present(screen: String, new_mode: int, current_round: Node, allow_climb: bool, allow_giant: bool) -> void:
 	mode = new_mode
 	round_node = current_round if screen == "playing" else null
 	can_use_hands = true
 	sitting = false
 	sit_ready = false
-	_allow_sprint = allow_sprint
+	_allow_climb = allow_climb
 	_allow_giant = allow_giant
 	_player_rank = 0
 	_reset_fingers()
@@ -95,7 +95,7 @@ func _press_finger(id: int, at: Vector2) -> void:
 	elif mode in [GROWTH_MODE, BRAWL_MODE] and _ranking_rect().has_point(at):
 		if _ranking_id == -1:
 			_ranking_id = id
-	elif _allow_sprint and _action_rect().has_point(at):
+	elif _allow_climb and _action_rect().has_point(at):
 		if _action_id == -1:
 			_action_id = id
 			_send_motion()
@@ -172,7 +172,10 @@ func _move_stick(at: Vector2) -> void:
 
 
 func _send_motion() -> void:
-	round_node.set_touch_motion(_axes, _allow_sprint and _action_id != -1)
+	if bedroom_controls:
+		round_node.set_touch_motion(_axes, _action_id != -1)
+	else:
+		round_node.set_touch_motion(_axes)
 
 
 func _reset_fingers() -> void:
@@ -221,7 +224,7 @@ func _ranking_rect() -> Rect2:
 
 
 func _draw() -> void:
-	var accent := EVAC_GREEN if _allow_sprint else AMBER
+	var accent := EVAC_GREEN if _allow_climb else AMBER
 	var center := _stick_center if _move_id != -1 else Vector2(109.0, size.y - 104.0)
 	draw_circle(center, STICK_RADIUS, Color("#111316", 0.68), true, -1, true)
 	draw_arc(center, STICK_RADIUS, 0.0, TAU, 48, Color(accent, 0.75), 2.0, true)
@@ -235,9 +238,8 @@ func _draw() -> void:
 		_draw_button(_sit_rect(), "起身" if sitting else "坐压", AMBER, _sit_id != -1, sitting or sit_ready)
 		_draw_button(_hand_rect(0), "捡起捏碎", AMBER, _hand_button == 0, can_use_hands)
 		_draw_button(_hand_rect(1), "挥拳", AMBER, _hand_button == 1, can_use_hands)
-	if _allow_sprint:
-		var action := "按住攀爬" if bedroom_controls else "按住疾跑"
-		_draw_button(_action_rect(), action, accent, _action_id != -1)
+	if _allow_climb:
+		_draw_button(_action_rect(), "按住攀爬", accent, _action_id != -1)
 
 
 func _draw_button(rect: Rect2, text: String, accent: Color, pressed: bool, enabled := true) -> void:

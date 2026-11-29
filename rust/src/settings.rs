@@ -238,8 +238,7 @@ pub struct GameSettings {
     /// First person: turning the view also turns the giant's shoulders (bounded by the
     /// ±75° head cone). Off keeps the head free while the body only turns to walk.
     pub first_person_steer: bool,
-    /// Periodic tabletop desk hazards (e.g. Yumeka's foreground single-finger poke) in
-    /// Sandbox, Growth and Brawl modes. Human Evacuation mode never triggers hazards.
+    /// Periodic tabletop desk hazards (e.g. Yumeka's foreground single-finger poke).
     pub desk_hazards: bool,
     pub growth: GrowthSettings,
     pub brawl: BrawlSettings,
@@ -469,9 +468,7 @@ impl GameSettings {
         values.set("own_camera_shake", self.own_camera_shake);
         values.set("time_of_day", self.time_of_day.as_str());
         values.set("first_person_steer", self.first_person_steer);
-        if mode != Mode::Human {
-            values.set("desk_hazards", self.desk_hazards);
-        }
+        values.set("desk_hazards", self.desk_hazards);
         if mode.has_growth() {
             values.set("random_start", self.growth.random_start);
             values.set("building_respawn", self.growth.building_respawn);

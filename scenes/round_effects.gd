@@ -206,31 +206,6 @@ func _create_dust_material() -> void:
 	_dust_material.roughness = 1.0
 
 
-func show_exit(center: Vector3, radius: float) -> void:
-	var beacon := Node3D.new()
-	beacon.name = "EvacuationBeacon"
-	beacon.position = center
-	add_child(beacon)
-	_ring(beacon, radius, minf(0.12, radius * 0.2), Color(TEAL, 0.88))
-	_disc(beacon, radius, 0.12, Color(TEAL, 0.12))
-	var light := CylinderMesh.new()
-	light.top_radius = 0.12
-	light.bottom_radius = 0.50
-	light.height = 9.0
-	light.radial_segments = 16
-	_mesh(beacon, light, Vector3(0, 4.5, 0), Color(TEAL, 0.38))
-	var signpost := Label3D.new()
-	signpost.text = "撤离点"
-	signpost.font_size = 68
-	signpost.outline_size = 18
-	signpost.pixel_size = 0.024
-	signpost.position.y = 5.0
-	signpost.modulate = TEAL
-	signpost.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	beacon.add_child(signpost)
-
-
-## Yellow landing ring for the sit-crush: the giant's back is about to come down here.
 func sit_warn(center: Vector3, radius: float, giant_index: int) -> void:
 	var warning: Node3D = _sit_warnings.get(giant_index)
 	if warning == null:

@@ -4,6 +4,25 @@
 
 ---
 
+## 2026-11-29 — 移除人类撤离、修复 AI 绕圈、重步三段节奏与 VRM 表情
+
+- **移除「人类撤离」模式。** `Mode::Human`、`PlayerRole::Evacuee`、`Outcome::{Evacuated,Lost}`、`RoundState`（生命/体力/`sprint`/`check_exit`）、`EXIT_RADIUS`、`HarborRound.human`／`evacuating_human()`／`evacuee_position`、`show_exit()`、`sprint` 输入动作与撤离 HUD（血条、体力条、撤离罗盘、`evacuated`／`lost` 模态）、`stamina_empty`／`evac_victory`／`evac_lost` 音效登记、`district.tscn` 的 `Evacuation` 标记与 `round.tscn` 的 `Human` 节点全部删除；模式索引固定为沙盒 0／成长 1／大乱斗 2，设置 schema 的 `ALL_MODES` 与全部 `modes` 数组同步重排。存档接口收敛为 `start_sandbox`、`get_mode_settings(index)`、`save_all_mode_settings(giant, growth, brawl)`。旧存档里的 `settings/human` 段与 `exit_distance` 等遗留键静默忽略，回归 `tests/playtest.gd` 用旧档验证沙盒数值仍生效。
+- **成长模式保留人类观察角色。** 观察者改用 `HumanObserver` 节点，`stop_camera()` 后由 `human_observer` 承接镜头，行走使用 `HUMAN_WALK × human_speed`，不参与撤离与生命结算。
+- **AI 近距侧方目标先转正再接近。** `ai::needs_close_pivot()` 按转弯半径判断「前向圆弧够不到该点」，`pursue()` 在目标可见、尚未进入交战距离时置 `hold_heading` 停步转正，不再贴着目标画圈；单测覆盖左右侧方、正后方 5 米与 20 米侧方的不触发情形。
+- **重步拆成固定时钟三段（`rules.rs` 与 `giant_visual.gd` 同参镜像）。** 抬脚 `0.42 s`、顶点停顿 `0.12 + 0.38 × (√scale−1)/(√30−1)`、砸地 `0.26 s`；`giant_size_speed_factor()` 改为 `scale × T(1)/T(scale)`，地速只补偿被拉长的停顿，不再额外随体型变慢。`_heavy_swing_arc()`、脚掌俯仰包络、`_last_swing_hover_frac/secs` 与 `heavy_step_preview().eta` 都按同一时钟推导，支撑脚仍锁世界坐标。
+- **沙盒坐压拆楼升级。** `GiantProgress::sandbox_heavy_attacks_destroy()` 恢复「沙盒累计拆 3 栋后，踩踏命中即摧毁」的原语义（`apply_ground_strike` 的 `destroy_on_hit` 分支）。
+- **VRM 表情保持（`vrm_loader.gd`／`vrm_skin.gd`，开工前已在工作区，本轮一并提交）。** 读取 VRM 1.0 `expressions.preset.blink` + `lookAt` 与 VRM 0.x `blendShapeMaster`／`firstPerson` 的眨眼绑定与注视 range map；运行时做 2.4–6 s 随机眨眼（15% 连眨）、0.35–2.2 s 微扫视、周期性低头看脚，并按文件自带的 range map 加绝对上限（上 `6°`／下 `12°`／侧 `14°`）防止翻白眼。两套版本用同一模型验证眼动一致。
+
+Rust 锁定构建与 59 项单测通过。Godot 启动校验及 10 套无界面回归共 967 项通过：`playtest` 241、`growth_playtest` 249、`brawl_playtest` 64、`sit_crush_gameplay_playtest` 45、`sit_crush_playtest` 62、`vrm_playtest` 142、`mode_menu_playtest` 44、`touch_playtest` 42、`audio_playtest` 34、`prototypes/giant_turn/turn_playtest` 44。
+
+视觉只在隔离 `Xvfb`（`llvmpipe`，1280×720 少量帧）里核对菜单与沙盒布局，未做真机或核显帧率对比。
+
+Android ARM64 调试 APK 已用 gtb 工具链重打：`build/harbor-alert-debug.apk`，139.7 MiB，`apksigner` v2/v3 验签通过，`native-code: arm64-v8a`，四套内置 VRM 与包内 `libharbor_android.so` 均与源文件逐字节一致，Yumeka 授权资产未入包。真机安装未验证。
+
+开发前快照位于 `backups/20261129_022516_pre_task_start/`（含开工前已有的 VRM 表情改动，`PREEXISTING.patch`，基准提交 `7183921`）。
+
+---
+
 ## 2026-11-28 — 成长模式沿用巴掌尺度沙盘与抬头视角
 
 - 成长模式从 1.8 米人类到 40 米巨人，全程使用与巨人沙盒相同的 10 厘米沙盘和近处超巨人布局。全身镜头可上仰约 86°，攒满十等值金币变身后保持当前视角。

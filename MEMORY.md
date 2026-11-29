@@ -13,6 +13,12 @@
 - **大乱斗**：开局第二座位走 `brawl_opening_position`（距第一名 60–100 m，紧凑地图回退）；复活窗口 `respawn_min_height = 15`～`respawn_max_height = 30`；击倒币落在被击倒者附近（`brawl_drop_position`），落后方最多 +60 %（`BRAWL_CATCH_UP_BONUS`）。
 - **成长阶段默认收益**：`coin_growth_rate = 0.01`、`building_growth_rate = 0.03`。**成长模式地图币只在还有未变身的人类时补刷**（`update_map_coins` 的 `has_humans` 门），巨人开局不会自动铺币——写测试时别再假设巨人开局场上有币。
 
+## 模式集合：只有沙盒／成长／大乱斗（2026-11-29 确认）
+
+- 「人类撤离」模式已整体移除：`Mode::Human`、`PlayerRole::Evacuee`、`Outcome`、`RoundState`（生命/体力/`sprint`/`check_exit`）、`EXIT_RADIUS`、`HarborRound.human`/`evacuating_human()`/`evacuee_position`、`show_exit()`、`sprint` 输入动作、撤离 HUD（血条/体力条/`EvacCompass`/`evacuated`・`lost` 模态）、`stamina_empty`/`evac_victory`/`evac_lost` 音效、`district.tscn::Evacuation` 与 `round.tscn::Human` 节点全部删除。**模式索引固定为沙盒 0 / 成长 1 / 大乱斗 2，`ALL_MODES = [0,1,2]`**；写测试或新设置项时不要再用 3 或旧索引 1（旧索引 1 曾是沙盒）。
+- 存档接口同步收敛：`start_sandbox()`、`get_mode_settings(index)`、`save_all_mode_settings(giant, growth, brawl)`、`save_all_settings(giant, growth, brawl, audio)`；`start_mode(bool)`／`get_settings(bool)`／`save_mode_settings(human, giant, growth)` 已删除。旧存档 `settings/human` 段与 `exit_distance` 等遗留键静默忽略（`tests/playtest.gd` 有旧档回归）。
+- 成长模式的人类观察角色改名 `HumanObserver`，走 `HUMAN_WALK × human_speed` 行走、不结生命。`HUMAN_SPRINT` 现在只服务于 `footfall_lead_cap` 的 AI 预判上限。
+
 ## 待实施计划（2026-11-28）
 
 - [PLAN.md 的「大体型步态与模式平衡」](PLAN.md) 一~四节已实施并通过全部回归，见 CHANGELOG 顶部条目。剩余是首轮试调数值的实机手感与安卓真机复测（遵守隔离显示规则，不要用 llvmpipe 跑帧率）。
@@ -28,11 +34,12 @@
 
 ## 巨人重步与鞋印（2026-11-27）
 
+- **重步是三段固定时钟（2026-11-29 定稿）**：抬脚 `SWING_LIFT_SECONDS = 0.42 s`、顶点停顿 `0.12 + 0.38 × (√scale−1)/(√30−1)` 秒、砸地 `SWING_STRIKE_SECONDS = 0.26 s`；抬/落两段**不随体型变慢**，体型只拉长顶点停顿。`rust/src/rules.rs::giant_swing_hold_seconds/giant_swing_total_seconds` 与 `giant_visual.gd::_swing_hold_seconds/_swing_total_seconds` 是同一组常数的镜像，改一边必须同步另一边。地速 `giant_size_speed_factor(scale) = scale × T(1)/T(scale)`：只补偿被拉长的停顿，不再额外随体型衰减（旧的 `(3.5/scale)^0.62` 衰减已删除）。`_swing_hover_bounds()` 已不存在，脚掌俯仰包络、`_last_swing_hover_frac/secs`、`heavy_step_preview().eta` 全部由三段时钟推导。回归 `growth_playtest.gd::_full_stride_scales_with_size()` 用 100／200／500 米实际帧数核对抬脚 ≈0.42 s、砸地 ≈0.25 s、停顿 0.22／0.29／0.43 s。
 - `giant_visual.gd` 使用四种皮肤各自的左右鞋底凸轮廓，摆脚约到 46% 时锁定横向落点和朝向，后段加速垂落。支撑脚按世界坐标锁定，停步会完成当前摆脚，需要收脚时另一只鞋单独结算。只有着地事件才传给 `round/footfalls.rs`，每次包含 `center / yaw / half_extents / left / profile`。鞋底局部坐标 X 向右、-Z 向前，轮廓以半长宽归一化。
 - `HarborRound::resolve_footfall()` 用同一鞋底区域同时提交建筑、行人和对手的命中判定、扬尘、低频空间音效和一次震动。成长模式的 40 米巨人以及任意身高的沙盒、大乱斗巨人可直接穿楼拆毁，鞋底命中也可结算拆楼。手部和坐压沿用各自入口。
 - `heavy_step_preview()` 提供预测 `eta / progress / locked / lift`，AI 可用早期预测避让。严格比较最终落点时等 `locked`，以 `growth_actors()` 的 `footfall_count` 和 `last_footfall_*` 确认。市民优先远离即将着地的鞋底，复用原有恐慌状态。
 - `round_effects.gd::footprint_debug()` 可以查看鞋印池。每局复用 72 个槽位，12 秒过期，末 4.5 秒淡出。鞋印从场景深度投影到可见表面，避免叠放平面产生 Z-fighting。
-- 撤离和成长人类观察视角可向上看约 83°。弹簧臂保留原上仰限位，摄像机本身补足抬头角度，保持街面上方。
+- 成长模式的人类观察视角可向上看约 83°。弹簧臂保留原上仰限位，摄像机本身补足抬头角度，保持街面上方。
 - **弧线起步、赛车式限角转弯与严格速度绑定步态（2026-11-27 更新）**：
   - `round.rs::update_giant()` 取消站立按方向键锁定位移的原地旋转，`A`/`D`/斜向（含 `S+A`/`S+D`）立即以当前朝向弧线前进并转向目标；仅纯后退 `S`（`dot(camera_forward) < -0.84`）保持正面向前做 `GIANT_BACKWARD_MULT(0.74)` / `BACKWARD_STEP_RATIO(0.82)` 倒退步。
   - `turn_giant_smooth()` 对非人类巨人施加赛车式转向限速（`0.90 * scale^-0.28`，约 `30–45°/步` 并随体型沉稳），`scenes/giant_visual.gd` 配合 `PIVOT_STEP_MAX_YAW = 0.72 rad` 与 `stance_turn_target()`（单脚撑地期骨盆扭转上限 `±STANCE_PELVIS_TWIST_MAX = 0.52 rad`）保持撑地零打滑与局部防跨中线约束。
@@ -83,16 +90,17 @@
 - 交战时，`ai::combat_approach()` 让低于自身一半高的目标成为鞋底穿越点。近身可交战的 0.5–2 倍目标仍可挥拳；站稳对齐后会尝试坐压。两项忽略倍率与危险预警仍优先。大乱斗回归以实际扣血验证 0.075、0.4、0.5、1、2 倍目标，以及同级拳击与坐压闭环。
 
 ## AI 待机行为
+- **AI 近距侧方目标先停步转正**（2026-11-29）：`ai::needs_close_pivot(offset, heading, radius)` 用「前向圆弧需要半径 d/(2 sinθ)」判断目标是否落在当前最小转弯半径内（`alignment < 0.65` 且距离够近），是则 `pursue()` 置 `hold_heading` 返回零位移，让 `turn_giant_smooth()` 先转正，再继续接近——**不要改成边冲边转，会重新出现绕圈**。回归 `tests/playtest.gd::_ai_smooth_turning()`（早期转正位移 < 0.5 m、之后每帧转角 < 0.14 rad），单测 `round::tests::forward_arc_cannot_reach_close_side_or_rear_targets`。
 - `pursue()` 的漫游分支和成长模式的 `forage()` 都走 `wander_goal()`：没有对手、建筑或金币时按体型与步速选 0.5～320 米的漫游点，不会停在原地。新增 AI 分支时不要在无目标路径返回 `Vector3::ZERO`。
 - 到达当前上限（`self.max_height` 或成长模式分层 `actor.growth_limit`）的 AI 巨人由 `ai_attacks_scenery()` 返回 `false`，不再主动选楼或踩楼，没有攻击目标时直接走 `wander_goal()` 闲逛（撞墙且当前目标仍指向墙面 `dot > 0.35` 时重选漫游点）；分层空出后会自动恢复拆楼。
 - `wander_goal()` 在非贴墙状态下优先选择当前朝向前方 `±68°` 扇区内的漫游点，减少无故 180° 突然掉头；贴墙或前方受阻时回退全方向搜索。
 
 ## 港区地图尺寸
-- 四种模式各自保存正整数 `map_side`，以米为单位，缺字段的旧存档采用 1418 米。新回合在 `District._ready()` 前传入设置，场景据此生成道路、街区、海岸和碰撞。Rust 读取 `District.play_edge` 作为 `world_limit`，出生点、金币、寻路和旁观镜头共用这个边界。
-- 48 米地图保留中央十字街和四栋全尺寸厂房。地图更小时按可用空间缩窄边墙、裁剪铺装、移除放不下的设施，并调整撤离圈和出生标记。边长超过 1800 米和低于 48 米的回归在 `tests/playtest.gd`。
+- 三种模式（沙盒／成长／大乱斗）各自保存正整数 `map_side`，以米为单位，缺字段的旧存档采用 1418 米。新回合在 `District._ready()` 前传入设置，场景据此生成道路、街区、海岸和碰撞。Rust 读取 `District.play_edge` 作为 `world_limit`，出生点、金币、寻路和旁观镜头共用这个边界。
+- 48 米地图保留中央十字街和四栋全尺寸厂房。地图更小时按可用空间缩窄边墙、裁剪铺装、移除放不下的设施，并调整出生标记。边长超过 1800 米和低于 48 米的回归在 `tests/playtest.gd`。
 
 ## 速度与忽略倍率（2026-11-24 确认）
-- `GameSettings.human_speed` 默认 1.0，乘在撤离玩家的 `HUMAN_WALK`/`HUMAN_SPRINT` 和成长人类阶段的 `HUMAN_WALK × 身高/HUMAN_HEIGHT` 上。`HUMAN_WALK` 和 `HUMAN_SPRINT` 仍是基础常量；`giant_visual.gd` 通过 `human_pace` 让人类走路动画跟随该倍率。
+- `GameSettings.human_speed` 默认 1.0，乘在行人、成长人类阶段的 `HUMAN_WALK × 身高/HUMAN_HEIGHT` 与成长模式人类观察者的 `HUMAN_WALK` 上。`HUMAN_WALK` 是基础常量，`HUMAN_SPRINT` 现在只用于 `footfall_lead_cap` 的 AI 预判上限；`giant_visual.gd` 通过 `human_pace` 让人类走路动画跟随该倍率。
 - `GameSettings.rival_ignore_ratio` 默认 10，所有模式独立保存，控制 AI 巨人之间不再主动追击，并决定碰撞例外与通行的门槛。它从 `GrowthSettings` 移到 `GameSettings`，但存档键仍是扁平的 `rival_ignore_ratio`，旧档无需迁移。
 - `GameSettings.human_ignore_ratio` 默认 30，所有模式独立保存。`combat_target()` 用 `ignores_human(巨人身高, 目标身高, 倍率)` 过滤人类/行人候选；该判定是非对称的，只有更大的巨人一侧能忽略，不会让较矮的巨人忽略更高的人类。达到倍率后 AI 巨人不再主动追击该目标，实际落脚依旧按鞋底范围结算。25.2 米巨人对 1.8 米人类约 14 倍，默认仍会追击。
 - 两个倍率都必须用 `settings.*` 读取，不要再从 `combat_rules()`/`GrowthSettings` 取；`combat_rules()` 只保留成长/大乱斗的生命、攻击、金币和建筑参数。
@@ -100,13 +108,13 @@
 ## 地图路障（2026-11-24 确认）
 - 地图不再生成路障：`scenes/district.tscn` 的 `Barrier1–3` 和 `district_expansion.gd` 的 6 处外围路障已移除，`District/Targets` 只保留建筑和地标。
 - `damageable.gd` 的 `kind == "barrier"` 分支和 `route.rs` 的非建筑障碍处理仍保留，便于兼容旧场景或以后重新加入；当前没有 `barrier` 实例。
-- 玩法测试不再依赖 `Barrier1/3`，并在人类撤离和沙盒中检查 `Targets` 没有 `kind == "barrier"` 的子节点。
+- 玩法测试不再依赖 `Barrier1/3`，并在沙盒中检查 `Targets` 没有 `kind == "barrier"` 的子节点。
 
 ## 巨人剪影与镜头震动
 - 150 米及以上的远处活巨人使用当前皮肤网格的淡色材质叠加，保留深度遮挡。渲染剪影时可以延长相机远裁剪面，`district_draw_distance` 仍决定城市区块和海雾。
 - `own_camera_shake` 由巨人沙盒、成长模式和大乱斗各自保存，旧存档默认开启。自身与附近震动各自保持衰减状态，关闭当局的自身震动时只清除自身的状态。
 - 重步和坐压各有震动基准强度。自身冲击按基准强度的 60% 注入镜头与震动音效，忽略震源距离，仍受自身震动开关、全局强度和成长解锁限制。沙盒第三人称的自身震动平移量随相机臂长补偿，第一人称、成长和大乱斗沿用角度反馈。`tests/playtest.gd::_tall_own_camera_shake()` 用 500 米巨人覆盖三个机位。
-- 外来震动随距离衰减。沙盒和撤离的范围按体型平方根缩放（倍率 0.7～4.4）。成长和大乱斗的强度按身高差计算，范围基值上限为 440 米。两套计算的最终半径上限均为重步 585.2 米、坐压 704 米。
+- 外来震动随距离衰减。沙盒的范围按体型平方根缩放（倍率 0.7～4.4）。成长和大乱斗的强度按身高差计算，范围基值上限为 440 米。两套计算的最终半径上限均为重步 585.2 米、坐压 704 米。
 
 ## 被动接触伤害
 - 重步使用 `DefeatMethod::Step`。建筑与鞋底凸多边形求交，角色用脚下接地高度与水平碰撞半径和同一轮廓求交，因此敌方巨人可因真正被踩中受伤。
@@ -153,7 +161,7 @@
 - **金币 3 档**（`growth.rs::CoinTier`）：Normal/High/Extreme = 1×/2.5×/5× 奖励、0/2.0/3.75 s 读条；分级来源＝巨人脚边踩踏射程(Extreme)、活动区 `max(视距×1.4, 身高×2.2)`(High)、交战热区（重步落脚/拆迁/击杀喂入 `note_hotspot`，12 s TTL，容量 24）；热区与巨人位置每 0.5 s 对存量币重估（`update_hotspots_and_coin_tiers`，热区衰减在 `physics_process` 里无条件跑——`coin_count=0` 时金币更新提前返回）。**离开拾取圈按 ~27 %/s 缓退不清零**（`advance_dwell`，纯函数有单测）；成长为巨人后全部瞬拾；brawl 击杀掉落币恒 Normal。读条状态在 `Giant.coin_dwell: Option<CoinDwell>`（按币 InstanceId 跟踪），玩家有地面进度环（`coins.gd::show_dwell`）与递增音效（`coin_dwell_tick`，复用 coin_pickup wav 的独立冷却别名），AI 无视觉但共用同一时序代码。
 - **模糊雷达**：`snapshot_growth` 仅在成长模式人类阶段发 `coin_radar`（angle/span≈40°/tier/proximity 3 档，110 m 内不发=淡出）；HUD 是 `interface.gd` 的 `CoinRadar` 类（顶部居中弧形扇区，tier 三色，脉冲速率 5.2/9.0/14.5 Hz）。成长模式**不再发** `coin_distance/coin_angle`（精确罗盘只保留给 brawl 小巨人）；`growth_playtest._mapwide_coins` 的旧精确断言已改为雷达断言。
 - **AI 模块 `rust/src/round/ai.rs`**：`Personality`（6 维 0–100，`roll()` 走 godot 随机流→测试 `seed()` 可复现，跨复活保留；**不要改回 wall-clock 随机**，会让回归按掷骰结果漂移）、`SizeTier`（7 档 +10 %/−10 % 滞回，`from_ratio_with_hysteresis`）、`CombatMemory`（目击 6 s/受击 2.5 s/仇恨 25 s/失败逃跑拉黑 4 s/危险区 13 s，全部 tick 衰减）、`escape_direction`（16 射线按"探针-威胁距离增量"给分 + 边界侵入斥力，**任何情况不返回零向量**，有单测）。
-- **pursue 重构要点**：预警圈内每帧直接 Evade（100+，绕过 0.25 s 重评），utility 重评带 +13 惯性；**逃避期间豁免站立小碎步转身**（`update_giant` 里 `intent == Evade` 清 pivot，否则 4× giant_speed 下 0.13 s 预警窗会被 180° 转身耗光——回归 `_ai_evades_warning_circles`）；Search 分数按目击点距离 60/(60+d) 衰减（远处逃兵让位给拆楼，否则 playtest 的拆楼回归会因 6 s 搜索超窗）；**击杀清空进攻方 last_seen/hit_from/grudge**（搜尸体无意义）；撤离/沙盒 AI 对人类/市民目标 attack 恒 100 分且 `chases()` 不拦（掠食者设计，性格不得让撤离巨人对人类摆烂）。
+- **pursue 重构要点**：预警圈内每帧直接 Evade（100+，绕过 0.25 s 重评），utility 重评带 +13 惯性；**逃避期间豁免站立小碎步转身**（`update_giant` 里 `intent == Evade` 清 pivot，否则 4× giant_speed 下 0.13 s 预警窗会被 180° 转身耗光——回归 `_ai_evades_warning_circles`）；Search 分数按目击点距离 60/(60+d) 衰减（远处逃兵让位给拆楼，否则 playtest 的拆楼回归会因 6 s 搜索超窗）；**击杀清空进攻方 last_seen/hit_from/grudge**（搜尸体无意义）；沙盒 AI 对人类/市民目标 attack 恒 100 分且 `chases()` 不拦（掠食者设计，性格不得让沙盒巨人对人类摆烂）。
 - **挑高楼倾向**：`choose_building(actor, position, prefer_tall)` 只在**距最近楼 6 m 窗口内**取最高楼（destructiveness>0.6 触发）；窗口放宽会抢走明确最近楼、打破 playtest 的拆楼断言（该断言已改为"最近簇 ±7 m 内被拆"）。
 - **市民三态**（`update_civilians` + `CivilianState::{Calm,Panic,Cover}`）：0.28 s 节流感威胁（巨人活动范围/鞋底落点预测/落地震动都算），panic 速度 ×2.4、动画传 sprint=true，撞墙沿墙滑行；`round.civilian_debug()` 暴露 state/position。**测试市民恐慌时先等开局恐慌平息**（出生在巨人旁的市民开局就在 panic，最多 ~14 s 才回 calm，中途瞬移会因 cover 目标点在旧位置而拉长回程）。
 - **测试/调试接口**：`round.coin_debug()`（id/ttl/expiring/tier/dwell/position）、`round.civilian_debug()`、`growth_actors()` 新增 `intent/size_tier/evading/dwell/dwell_tier`。
@@ -179,33 +187,35 @@
 - 坐压状态机在 `rust/src/round/sit.rs`：`SitPhase::{Drop, Hold, Rise}`，Drop/Rise 换算成 `giant_visual.gd` 的 0..0.67 / 0.67..1 进度，Hold 走 `show_sit_idle` 无缝循环。坐压期间**禁止调用 `animate()`**（`show_motion` 会覆盖坐姿），也不跑 AI/输入/成长。
 - 触发：AI 自动（条件 = 前方意向圈内 ≥ `sit_crush_targets` 个身高 ≤ 自身 `1/sit_crush_ratio` 的活物；半径 `4.366 × 体型`，圆心在身体正前方 `2.85 × 体型`）。玩家**只要是巨人阶段**按 `stand_up`（X）随时可坐，不需要目标、不看坐压冷却；`sit_crush_enabled` 只关 AI 的自动坐压。
 - AI 坐压在地面检查，没有重步预告时才启动。人群检查在下一次追击与迈步之前执行。玩家按 X 继续可主动坐下或起身。
-- 人群判定在 `update_giant()` 里排在 `pursue()` **之前**，所以群体坐压本来就优先于单点踩踏/抓捏；`seat_targets()` 统计人数**不看** `rival_ignore_ratio` / `human_ignore_ratio`，也不要求存在 `chase_target`，统计范围＝`rivals`（含人类阶段巨人）+ `civilians` + 撤离玩家。抓起的目标会从 `rivals` 摘除、不计入人数——抓捏射程 `0.29 × 身高` 比意向圈前沿 `0.2863 × 身高` 略大，这条约 `0.0037 × 身高`（25.2 m 时 9 cm）的窄带是唯一还能让单点攻击抢先的路径。
+- 人群判定在 `update_giant()` 里排在 `pursue()` **之前**，所以群体坐压本来就优先于单点踩踏/抓捏；`seat_targets()` 统计人数**不看** `rival_ignore_ratio` / `human_ignore_ratio`，也不要求存在 `chase_target`，统计范围＝`rivals`（含人类阶段巨人）+ `civilians`。抓起的目标会从 `rivals` 摘除、不计入人数——抓捏射程 `0.29 × 身高` 比意向圈前沿 `0.2863 × 身高` 略大，这条约 `0.0037 × 身高`（25.2 m 时 9 cm）的窄带是唯一还能让单点攻击抢先的路径。
 - 落区预警：`round_effects.gd` 的 `sit_warn(center, radius, index)` / `sit_warn_end(index)` 画琥珀色落区圈（节点名 `SitWarning` / `SitWarning2`），`drive_sit` 在 Turn/Drop 阶段每帧更新、落座/起身/死亡时清除；不要在 Hold 阶段还留着圈。
 - 坐姿的骨盆落在身体**后方**：`sit_center = 位置 - forward × 2.85 × 体型`（实测 yaw=0 时骨盆在 +2.85 米），所以坐压前要先原地转身把背对准人群——`SitPhase::Turn` 调用 `giant_visual.gd` 的 `step_turn_in_place(aim, dt)`，`done` 或 7 秒超时后再进 Drop；没有目标就直接坐。**判定圈在前方、落地区在后方**，两者不要写反。
 - 停留：AI 用 `sit_hold_base + sit_hold_per_scale × (体型-1)`，最低 0.45 秒；玩家的坐压 `timed = false`，**不会自动起身**，必须按 X（`SitAction.timed` 控制是否计时）。满级待机坐由 `sit_idle_chance` 每秒概率触发，`sit_idle_timeout`（默认 60 秒）自动起身，出现目标（含更大巨人）立即起身。
 - 伤害：落座瞬间走既有 `impact()` → `GiantStrike`，`DefeatMethod::SitCrush`，建筑/行人/对手同一套结算；击倒播报键 `sit_crush`。坐下与待机都会结算一次落座伤害。
 - 被坐压：`Giant.pinned_by` 定身并每 `sit_pin_interval`（0.5 秒）掉 `攻击力/5` 的血，直到对方起身/死亡。**不要复用 `grabbed`**：被抓起会从 `rivals` 摘除、HUD 显示「被抓住」、手部逻辑当作持有目标，语义完全不同。
-- 设置键（`GameSettings.sit`）：`sit_crush_enabled / sit_crush_ratio / sit_crush_targets / sit_hold_base / sit_hold_per_scale / sit_idle_enabled / sit_idle_chance / sit_idle_timeout / sit_pin_ratio / sit_pin_interval`，四个模式共用。
+- 设置键（`GameSettings.sit`）：`sit_crush_enabled / sit_crush_ratio / sit_crush_targets / sit_hold_base / sit_hold_per_scale / sit_idle_enabled / sit_idle_chance / sit_idle_timeout / sit_pin_ratio / sit_pin_interval`，三个模式共用。
 - 回归入口：`tests/sit_crush_gameplay_playtest.gd`（44 项）。测试里玩家巨人要按 X 才坐；AI 待机坐用 `debug_resize_giant` 造体型、把玩家挪远制造「无目标」。
 - 调试接口 `round.debug_resize_giant(index, height)` 改体型。`growth_actors()` 提供 `sit / sit_idle / pinned`，`snapshot()` 提供 `sit_action / sit_progress / sit_idle / giant_pinned / sit_ready`。
 
 ## 设置面板（2026-11-25 重构）
 
 - 选项元数据唯一来源是 `scenes/settings_schema.gd` 的 `OPTIONS`：每项声明 `key`（＝节点名＝存档键＝`invalid_setting()` 返回值）、短名、`hint`、`kind/step/suffix/integer/percent`、`page`、`group`、`advanced`、`apply`（下局/立即/下次倒下/下次复活）、`modes`、`requires`。新增选项先在这里归类，再改 Rust 校验与界面。
-- 两页：`graphics`（画面与声音，全局只设一次，保存时把 `view_distance / shake_strength / own_camera_shake` 镜像进四个模式 profile）与 `gameplay`（按模式保存）。`own_camera_shake` 已改为所有模式都写入。
+- 两页：`graphics`（画面与声音，全局只设一次，保存时把 `view_distance / shake_strength / own_camera_shake` 镜像进三个模式 profile）与 `gameplay`（按模式保存）。`own_camera_shake` 已改为所有模式都写入。
 - 玩法页按 `GROUPS` 分组、每组末尾「高级」默认收起；`requires` 不满足时整行隐藏（不再置灰）。`Interface.debug_expand_settings()` 供测试展开。
 - 节点名兼容契约：`GameplaySettings`、`SaveSettings/CancelSettings/ResetSettings`、`HumanSettingsTab/GiantSettingsTab/GrowthSettingsTab/BrawlSettingsTab`、`SettingsPageGraphics/SettingsPageGameplay`、`NpcRespawn/AudioMuted`，数字项节点名＝存档键。
 - `_save_settings()` 会同时抓取玩法页、音频与显示项（即使用户停在玩法页），避免隐藏页的改动丢失；`_capture_settings_fields()` 只收当前模式适用的键，其余从 `default_mode_settings()` 兜底。
 
-## VRM 运行时皮肤与内置雪狐（2026-11-28）
+## VRM 运行时皮肤与四套内置外观（2026-11-29）
 
 - 玩家导入走 `vrm_loader.gd` 的 `FileAccess → GLTFDocument.append_from_buffer()`，支持 VRM 0.x / 1.0。根据 humanoid 元数据识别骨骼，VRM 0.x 另做朝向转换。Android 由系统 SAF 提供 URI，导入时立即复制至 `user://vrm_skins/`，选用记录在 `user://vrm_skin.cfg`。仅玩家巨人通过 `HarborGame::start_round()` 在角色就绪前标记并应用选用项，AI 继续抽内置皮肤。测试见 `tests/vrm_playtest.gd`。
 - `vrm_skin.gd` 共用身高校准、Kawaii 姿态重定向、鞋底凸包与第一人称裁切。第一人称按 VRM 标注或头部及其子骨骼的蒙皮权重处理，整块头部切为仅投影。裁切重建网格时保留对应材质，避免删除一个表面后其余表面错用材质。
-- 内置雪狐使用打包后的 `assets/characters/snow_fox.glb`，源文件为新版 `AvatarSample_D.vrm`。其原始网格高 1.45281 m，校准到驱动模型的 1.7047 m，比例约 1.17338。鞋底轮廓从左右鞋的近底部蒙皮顶点分别提取，首次配置后共享。雪狐仍使用按部位降亮的 Burley 哑光材质和原有头发、狐尾弹簧。
+- 内置目录是 `assets/characters/vrm/`，由 `scenes/builtin_vrm_skins.gd` 按档案和作者元数据登记 Snow Fox、つらら、witch、nekomimi。Kawaii 的 115 根驱动骨骼单独保存在 `scenes/kawaii_driver.tscn`；Snow Fox 在通用 VRM 底座上保留原有材质着色和头发、狐尾弹簧。
+- **表情与眼动在通用底座里**：`vrm_loader.gd::_read_face()` 读 VRM 1.0 `expressions.preset.blink` + `lookAt` 与 VRM 0.x `blendShapeMaster`／`firstPerson` 的眨眼绑定和注视 range map；`vrm_skin.gd` 负责 2.4–6 s 随机眨眼（15% 连眨）、0.35–2.2 s 微扫视与低头看脚，除 range map 外还有绝对上限 `EYE_MAX_UP 6° / EYE_MAX_DOWN 12° / EYE_MAX_YAW 14°`（防止翻白眼）。旧 Kawaii 专用脸部件（`HEAD_ATTACHMENTS`、`_blink_targets`、`_update_face`、眉/眯眼参数）已从 `giant_visual.gd` 删除，**不要再按旧路径找表情代码**；`giant_visual.gd` 现在只剩 `_update_gaze()` 的眼球/头部注视。
+- 三个新模型用实际头顶到鞋底的高度缩放到 1.7047 m 驱动基准，帽尖、耳饰不计入身高。鞋底轮廓在原始姿势提取并在内置角色实例间共享，行走和坐姿都将可见鞋底对齐驱动落点。打包靠导出预设的 `assets/characters/vrm/*.vrm` 包含原始档案，同时排除 Yumeka 授权资产以启用占位回退。换皮肤后用 `tests/vrm_playtest.gd` 检查元数据、接地、帽子和耳饰裁切，并检查导出包的实际成员。
 
 ## 第一人称相机（2026-11-25 确认）
 
-- 眼位唯一来源是 `giant_visual.first_person_eye_position()`：巨人阶段 = 当前骨架 Head 骨骼世界坐标 + 前偏 `0.045 × 身高` + 上抬 `0.055 × 身高`；人类阶段或缺 Head 骨骼回退 `0.90 × 胶囊身高`。`round.rs::follow_camera()` 直接拿它当基准，只在 `pitch < -0.35` 时再最多叠 `0.105 × 身高` 的 smoothstep 前探（`FIRST_PERSON_LOOK_DOWN_PITCH/LEAN`），**不要再在 Rust 侧重复加基础前偏**。实测新版雪狐站立眼高约 0.893 h，Kawaii 0.899 h，Hina 0.890 h，Chibi 0.820 h。
+- 眼位唯一来源是 `giant_visual.first_person_eye_position()`：巨人阶段 = 当前骨架 Head 骨骼世界坐标 + 前偏 `0.045 × 身高` + 上抬 `0.055 × 身高`；人类阶段或缺 Head 骨骼回退 `0.90 × 胶囊身高`。`round.rs::follow_camera()` 直接拿它当基准，只在 `pitch < -0.35` 时再最多叠 `0.105 × 身高` 的 smoothstep 前探（`FIRST_PERSON_LOOK_DOWN_PITCH/LEAN`），**不要再在 Rust 侧重复加基础前偏**。Snow Fox 站立眼高约 0.893 h，其他 VRM 的眼位用对应骨骼实时计算。
 - 第一人称转头夹紧：`self.yaw` 相对 `giants[0].body.get_rotation().y` 最多 ±`FIRST_PERSON_YAW_LIMIT (1.31 rad ≈ 75°)`，由 `clamp_first_person_view()` 在 `rotate_view()` 和每帧 `follow_camera()` 里执行；这是「看不到后背蝴蝶结和尾巴」的硬保证。
 - 设置键 `first_person_steer`（默认开，玩法页「巨人」组，立即生效）：开启时站立用 `show_motion(..., turn_target=视角 yaw, allow_standing_turn=true)` 原地小碎步带身体、行走用夹在 ±75° 的 `turn_giant_smooth`；关闭时身体不随视角。手部动作和坐压期间跳过（`steer_view` 条件），攻击锁定朝向不变。
 - 注意 `giant_visual` 的原地转身自身死区是 `STAND_START_DEADZONE (0.22 rad)` 起步、`STAND_DONE_DEADZONE (0.06)` 收尾；`FIRST_PERSON_STEER_DEADZONE (0.05)` 只是「不再请求」的门槛，所以 12.6° 以内只转头不挪脚。

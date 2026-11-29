@@ -21,20 +21,20 @@ static func land(round_node: Node, place_target := Callable(), limit := 180) -> 
 	var tree := round_node.get_tree()
 	var giant := round_node.get_node("Giant")
 	var before := int(actor(round_node).get("footfall_count", 0))
-	round_node.set_touch_motion(WALK, false)
+	round_node.set_touch_motion(WALK)
 	for _frame in limit:
 		await tree.physics_frame
 		var gait := actor(round_node)
 		if int(gait.get("footfall_count", 0)) > before:
-			round_node.set_touch_motion(Vector2.ZERO, false)
+			round_node.set_touch_motion(Vector2.ZERO)
 			return gait
 		var preview: Dictionary = giant.heavy_step_preview()
 		if preview.get("locked", false) and gait.get("footfall_pending", false):
 			if place_target.is_valid():
 				place_target.call(gait)
 			# Finish this swing after releasing input so a standing shoe cannot hit twice.
-			round_node.set_touch_motion(Vector2.ZERO, false)
-	round_node.set_touch_motion(Vector2.ZERO, false)
+			round_node.set_touch_motion(Vector2.ZERO)
+	round_node.set_touch_motion(Vector2.ZERO)
 	return {}
 
 

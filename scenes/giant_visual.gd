@@ -11,6 +11,13 @@ const SWING_HEIGHT := 0.35
 const WALK_REF_SPEED := 7.0
 const STOP_SWING_SECONDS := 0.56
 const STANCE_SETTLE_SECONDS := 0.50
+# Heavy step is three fixed-clock phases (seconds at any body size): a brisk lift,
+# an apex hold that stretches with size, and a fast accelerating strike. Lift and
+# strike never slow down as giants grow; only the apex hold lengthens.
+const SWING_LIFT_SECONDS := 0.42
+const SWING_STRIKE_SECONDS := 0.26
+const SWING_HOLD_BASE_SECONDS := 0.12
+const SWING_HOLD_PER_SQRT := 0.38
 
 # Crouch -> pick up from ground -> stand up -> crush -> recover animation tuning.
 const PICKUP_CRUSH_TIME := 0.745
@@ -419,7 +426,7 @@ var _gaze_seed := 137
 
 func _ready() -> void:
 	set_process(false)
-	# Humans reuse the same imported character used by the evacuation mode.
+	# Growth humans share the pedestrian character model.
 	_human_head = _human_model.find_child("head-mesh", true, false) as MeshInstance3D
 	for mesh in _human_model.find_children("*", "MeshInstance3D", true, false):
 		_human_meshes.append(mesh as MeshInstance3D)
@@ -650,6 +657,8 @@ func detail_tier() -> int:
 
 
 func _apply_detail_tier() -> void:
+	if _active_skin != null:
+		_active_skin.set_detail_tier(_detail_tier)
 	var shadows_off := _detail_tier >= 1
 	for geometry in find_children("*", "MeshInstance3D", true, false):
 		var mesh := geometry as GeometryInstance3D
@@ -1241,16 +1250,21 @@ func _world_heading() -> Vector3:
 
 
 func _stop_time_scale() -> float:
-	if fixed_walk_tempo:
-		return 1.0 / pace
-	return pow(maxf(_model.scale.z / _model_base_scale, 0.15), 0.22) / maxf(pace, 0.25)
+	# Stop/finish swings keep the fixed heavy-step clock: pace only, no size
+	# slowdown. Larger giants finish the planted step just as briskly; their
+	# extra weight lives only in the apex hold of the swing arc shape.
+	return 1.0 / maxf(pace, 0.25)
 
 
 static func _size_speed_factor(scale_ratio: float) -> float:
 	if scale_ratio <= 1.0:
 		return scale_ratio
-	var speed_scale := clampf(pow(minf(3.5 / scale_ratio, 1.0), 0.62), 0.30, 1.0)
-	return pow(scale_ratio * speed_scale, 0.72)
+	# Step length stays proportional to the body and the swing keeps a fixed clock
+	# (brisk lift + fast strike) at every size; only the apex hold stretches. Matching
+	# the cycle window to that swing clock therefore requires ground speed to grow
+	# exactly with r * T(1) / T(r): the per-step advance rate never slows extra with
+	# size, and the longer pause at the top is the only size-induced slowdown.
+	return scale_ratio * _swing_total_seconds(1.0) / _swing_total_seconds(scale_ratio)
 
 
 func _begin_stop_swing(with_carry: bool) -> void:
@@ -1386,6 +1400,8 @@ func _advance_walk(speed: float, dt: float, turn_target := NAN,
 		backward := false, blocked := false) -> void:
 	var body_ratio := _model.scale.z / _model_base_scale
 	var scale_ratio := maxf(body_ratio, 0.15)
+	# Secondary body dynamics (lean/cascade frequencies) keep a mild size feel, but
+	# the step clock itself no longer stretches with size: lift/strike stay fixed.
 	var tempo_scale := clampf(pace / pow(scale_ratio, 0.22), 0.50, 2.2)
 	var model_world_yaw := global_rotation.y + _visual_yaw_offset
 
@@ -1567,9 +1583,8 @@ func _advance_walk(speed: float, dt: float, turn_target := NAN,
 
 		# Use the actual cycle rate for landing prediction, including long strides at low speed.
 		var cycle_seconds := dt / cycle_delta if cycle_delta > 0.0 else 1.0 / maxf(cycle_rate, 0.000001)
-		var hover_bounds := _swing_hover_bounds(body_ratio)
-		_last_swing_hover_frac = hover_bounds.y - hover_bounds.x
-		_last_swing_hover_secs = _last_swing_hover_frac * (1.0 - CONTACT_FRACTION) * cycle_seconds
+		_last_swing_hover_frac = _swing_hold_seconds(body_ratio) / _swing_total_seconds(body_ratio)
+		_last_swing_hover_secs = _swing_hold_seconds(body_ratio)
 		if _update_walk_foot(_foot_l, _left, _foot_r, _right, _cycle, _walk_cycle_prev, cycle_seconds, dt):
 			if _can_emit_footfall(_foot_l, _left):
 				_walk_just_landed = "L"
@@ -2498,6 +2513,7 @@ func _update_walk_foot(ft: FootTrack, leg: Leg, other_ft: FootTrack, other_leg: 
 			ft.swing_start_lift = maxf(cur_ankle.y - (global_position.y + ANKLE_GROUND_Y * S), 0.0)
 			ft.swing_bow_sign = leg.sign_x
 			ft.active_pivoting = 0.0
+		var body_ratio := maxf(S / _model_base_scale, 0.15)
 		var swing_t := clampf(inverse_lerp(ft.swing_start_phase, 1.0, phase), 0.0, 1.0)
 		ft.swing_t = swing_t
 		ft.swing_remaining = (1.0 - phase) * cycle_seconds
@@ -2566,8 +2582,16 @@ func _update_walk_foot(ft: FootTrack, leg: Leg, other_ft: FootTrack, other_leg: 
 		if swing_t >= 0.80 and swing_t < 0.96:
 			ft.last_pre_land_yaw_err = absf(angle_difference(ft.world_yaw, ft.swing_target_yaw))
 
-		var hover_bounds := _swing_hover_bounds(maxf(_model.scale.z / _model_base_scale, 0.15))
-		var lift_env := smoothstep(0.08, hover_bounds.x, swing_t) * (1.0 - smoothstep(hover_bounds.y, 0.98, swing_t))
+		# Pitch/toe env rides the phase window laid out as the three fixed-clock
+		# phases: rise through the lift, hold at the apex, release as the strike
+		# drops. In steady walking the window lasts exactly lift + hold + strike
+		# (the speed law in rules.rs constructs this); transient squeezes eat the
+		# apex hold first, so lift/strike stay brisk at every body size.
+		var hold := _swing_hold_seconds(body_ratio)
+		var window_secs := _swing_total_seconds(body_ratio)
+		var lift_end := SWING_LIFT_SECONDS / window_secs
+		var drop_start := (SWING_LIFT_SECONDS + hold) / window_secs
+		var lift_env := smoothstep(0.0, lift_end, swing_t) * (1.0 - smoothstep(drop_start, 1.0, swing_t))
 		var target_pitch := 0.22 if _walk_backward else 0.0
 		ft.foot_pitch = ft.swing_start_pitch * (1.0 - smoothstep(0.0, 0.24, swing_t)) + target_pitch * lift_env
 		ft.toe_bend = lerpf(ft.swing_start_toe, 0.0, smoothstep(0.0, 0.24, swing_t))
@@ -2614,20 +2638,39 @@ func _switch_planted_pivot(ft: FootTrack, next_mode: int) -> void:
 	ft.pivot_mode = next_mode
 
 
-static func _swing_hover_bounds(body_ratio: float) -> Vector2:
-	# Larger giants lift briskly and suspend visibly longer at max knee/ankle lift before
-	# dropping decisively into a weighty foot strike.
-	var big_t := clampf((sqrt(maxf(body_ratio, 0.12)) - 0.35) / 1.55, 0.0, 1.0)
-	var rise_end := lerpf(0.44, 0.24, big_t)
-	var drop_start := lerpf(0.56, 0.78, big_t)
-	return Vector2(rise_end, drop_start)
+## Apex hold length for the heavy step at a body ratio, in real seconds.
+## Lift (0.42 s) and strike (0.26 s) keep fixed clock speeds at every size;
+## only this hold stretches as giants grow. Must mirror rules.rs's
+## `giant_swing_hold_seconds` (same constants, same curve).
+static func _swing_hold_seconds(body_ratio: float) -> float:
+	var size := maxf(sqrt(body_ratio) - 1.0, 0.0) / (sqrt(30.0) - 1.0)
+	return SWING_HOLD_BASE_SECONDS + SWING_HOLD_PER_SQRT * size
 
 
+## Total airborne duration (lift + apex hold + strike) at a body ratio, seconds.
+static func _swing_total_seconds(body_ratio: float) -> float:
+	return SWING_LIFT_SECONDS + _swing_hold_seconds(body_ratio) + SWING_STRIKE_SECONDS
+
+
+## Shape of the airborne arc for a normalized progress in [0, 1] over the whole
+## swing clock: brisk lift to full height, flat hold at the apex, then a fast
+## accelerating drop that ends in a flat-footed strike.
 static func _heavy_swing_arc(t: float, body_ratio: float = 1.0) -> float:
-	# Lift and hold through the reach, then accelerate vertically into a flat-footed strike.
-	var bounds := _swing_hover_bounds(body_ratio)
-	var down := clampf(inverse_lerp(bounds.y, 1.0, t), 0.0, 1.0)
-	return smoothstep(0.0, bounds.x, t) * (1.0 - down * down)
+	var hold := _swing_hold_seconds(body_ratio)
+	var total := SWING_LIFT_SECONDS + hold + SWING_STRIKE_SECONDS
+	if t >= 1.0:
+		return 0.0
+	var clock := t * total
+	if clock <= SWING_LIFT_SECONDS:
+		# Brisk fixed-speed lift: smooth ease-out into the apex.
+		var u := clock / SWING_LIFT_SECONDS
+		return sin(0.5 * PI * u)
+	if clock <= SWING_LIFT_SECONDS + hold:
+		# Apex hold: the foot suspends at full lift.
+		return 1.0
+	# Fast fixed-speed strike: accelerating vertical drop into the ground.
+	var down := (clock - SWING_LIFT_SECONDS - hold) / SWING_STRIKE_SECONDS
+	return 1.0 - down * down
 
 
 func _foot_ankle_world(ft: FootTrack, _leg: Leg) -> Vector3:

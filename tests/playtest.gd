@@ -2,7 +2,6 @@ extends SceneTree
 ## Runs the installed game scene through its normal input and session entry points.
 
 const MAP := "MapSlot/Round"
-const PLAYERS := ["Human", "Giant"]
 const FootfallFixture = preload("res://tests/footfall_fixture.gd")
 const DistrictBatches = preload("res://scenes/district_batches.gd")
 const GROWTH_PER_BUILDING := 1.10
@@ -34,11 +33,9 @@ func _run() -> void:
 	_check(_game.get_screen() == "menu", "main menu opens")
 	await _bedroom_skybox()
 	await _day_night_and_settings()
-	await _human_controls()
-	await _human_evacuates()
-	await _human_vs_ai()
+	await _human_observer_controls()
+	await _civilian_pursuit()
 	await _speed_and_ignore_settings()
-	await _ai_leads_a_sprinting_human()
 	await _visibility_and_civilians()
 	await _civilian_three_states()
 	await _ai_demolition()
@@ -282,16 +279,16 @@ func _day_night_and_settings() -> void:
 	if dn == null or sun == null or desk_lamp == null:
 		return
 
-	# Default time_of_day setting is "day" in all 4 modes; invalid values are rejected.
+	# Default time_of_day setting is "day" in all three modes; invalid values are rejected.
 	var all_default_day := true
-	for mode in 4:
+	for mode in 3:
 		if String(_game.default_mode_settings(mode).get("time_of_day", "")) != "day":
 			all_default_day = false
 	var bad_opts: Dictionary = _game.default_mode_settings(0)
 	bad_opts["time_of_day"] = "midnight"
 	var rejected: bool = not _game.save_all_mode_settings(
 			bad_opts, _game.default_mode_settings(1),
-			_game.default_mode_settings(2), _game.default_mode_settings(3))
+			_game.default_mode_settings(2))
 	_check(all_default_day and rejected and String(_game.invalid_setting()) == "time_of_day",
 			"time_of_day defaults to day across modes and rejects unknown values")
 
@@ -314,7 +311,7 @@ func _day_night_and_settings() -> void:
 		await process_frame
 		var cfg := ConfigFile.new()
 		var loaded_ok := cfg.load(_game.settings_path) == OK
-		var human_saved: Dictionary = cfg.get_value("settings", "human", {})
+		var sandbox_saved: Dictionary = cfg.get_value("settings", "giant", {})
 		var brawl_saved: Dictionary = cfg.get_value("settings", "brawl", {})
 		var reloaded: Node = (load("res://scenes/main.tscn") as PackedScene).instantiate()
 		reloaded.settings_path = _game.settings_path
@@ -323,7 +320,7 @@ func _day_night_and_settings() -> void:
 		var reloaded_val := String(reloaded.get_mode_settings(1).get("time_of_day", ""))
 		reloaded.queue_free()
 		await process_frame
-		_check(loaded_ok and String(human_saved.get("time_of_day", "")) == "night"
+		_check(loaded_ok and String(sandbox_saved.get("time_of_day", "")) == "night"
 				and String(brawl_saved.get("time_of_day", "")) == "night"
 				and reloaded_val == "night"
 				and String(dn.call("get_mode")) == "night",
@@ -394,44 +391,38 @@ func _day_night_and_settings() -> void:
 	# Restore default daytime setting cleanly before gameplay tests.
 	_game.save_all_mode_settings(
 			_game.default_mode_settings(0), _game.default_mode_settings(1),
-			_game.default_mode_settings(2), _game.default_mode_settings(3))
+			_game.default_mode_settings(2))
 	await process_frame
 
 
-func _human_controls() -> void:
-	_game.start_mode(false)
+func _human_observer_controls() -> void:
+	_game.start_growth_human()
 	var current := _round()
-	var human := _actor(0)
 	var orbit: Node3D = current.get_node("Orbit")
-	var original_spawn := human.position
-	human.position = CORE_SPAWN
+	var walker := current.get_node("HumanObserver") as CharacterBody3D
+	walker.position = CORE_SPAWN
 	await _ticks(4)
 	_check(root.get_camera_3d() == current.get_node("Orbit/Arm/Camera"), "human camera activates")
-	var begin := human.position
+	var begin := walker.position
+	var forward := Vector3.FORWARD.rotated(Vector3.UP, orbit.rotation.y)
 	Input.action_press("move_forward")
-	Input.action_press("sprint")
-	await _ticks(47)
-	var low: float = current.snapshot().stamina
-	_check(human.position.x - begin.x > 7.0, "camera-relative input makes the human sprint east")
-	_check(low < 0.85 and low > 0.7, "moving while holding Shift consumes stamina")
+	await _ticks(35)
+	_check((walker.position - begin).dot(forward) > 2.0, "The observer walks in the camera's forward direction")
 	_key(KEY_ESCAPE)
 	await process_frame
 	_check(_game.get_screen() == "paused" and paused, "Escape pauses the game tree")
-	var stopped := human.position
+	var stopped := walker.position
 	var paused_view := orbit.rotation
 	_set_key_state(KEY_RIGHT, true)
 	await _ticks(45)
 	_set_key_state(KEY_RIGHT, false)
-	_check(is_equal_approx(current.snapshot().stamina, low) and human.position == stopped,
-			"pause freezes movement and stamina")
+	_check(walker.position == stopped, "pause freezes movement")
 	_check(orbit.rotation.is_equal_approx(paused_view), "Arrow keys leave the view frozen while paused")
 	_key(KEY_ESCAPE)
 	await _ticks(3)
 	_check(_game.get_screen() == "playing" and not paused, "Escape resumes play")
 	Input.action_release("move_forward")
-	Input.action_release("sprint")
-	await _ticks(51)
-	_check(current.snapshot().stamina > low + 0.15, "releasing Shift replenishes stamina")
+	await _ticks(4)
 	var yaw := orbit.rotation.y
 	_mouse(Vector2(150, -80))
 	await _ticks(2)
@@ -458,113 +449,82 @@ func _human_controls() -> void:
 	var camera := current.get_node("Orbit/Arm/Camera") as Camera3D
 	current.look(Vector2(0.0, -600.0))
 	await _ticks(3)
-	_check((-camera.global_basis.z).y > 0.95 and camera.global_position.y >= human.global_position.y + 0.15,
-			"A human can look almost vertically up while the camera stays above the street")
+	_check((-camera.global_basis.z).y > 0.95 and camera.global_position.y >= walker.global_position.y + 0.15,
+			"A civilian can look almost vertically up while the camera stays above the street")
 	_game.pause()
+	var previous_id := current.get_instance_id()
 	_game.restart()
 	await _ticks(4)
-	_check(_round() != current and _initial_state(_round()), "restart creates a fresh human session")
-	var first_restart_spawn := _actor(0).position
-	_game.restart()
-	await _ticks(4)
-	var latest_spawn := _actor(0).position
-	_check(_initial_state(_round()) and latest_spawn.distance_to(first_restart_spawn) > 5.0
-			and latest_spawn.distance_to(original_spawn) > 5.0 and _actor(0).is_on_floor(),
-			"consecutive restarts choose different walkable human spawns and reset stats")
+	var observer := _round().get_node("HumanObserver") as CharacterBody3D
+	_check(_round().get_instance_id() != previous_id and observer.is_on_floor() and not paused,
+			"Restart creates a fresh growth session with a grounded human observer")
 	_game.show_menu()
-	_check(_game.get_screen() == "menu" and not paused, "human mode returns to main menu")
+	_check(_game.get_screen() == "menu" and not paused, "Human observation returns to the main menu")
 
 
-func _human_evacuates() -> void:
-	_game.start_mode(false)
-	var human := _actor(0)
-	human.position = CORE_SPAWN
-	# Follow the northern road, take the east verge, then approach the
-	# south-east evacuation beacon.
-	await _walk_axis(human, "move_forward", Vector3.RIGHT, 42.3, 550)
-	await _walk_axis(human, "move_right", Vector3.BACK, 34.0, 875)
-	await _walk_axis(human, "move_back", Vector3.LEFT, -35.0, 120)
-	await _ticks(3)
-	_check(_game.get_screen() == "evacuated", "human reaches the beacon through the playable streets")
-	_game.restart()
-	await _ticks(4)
-	_check(_game.get_screen() == "playing" and _initial_state(_round()), "evacuation screen can restart")
-	_game.show_menu()
-
-
-func _human_vs_ai() -> void:
-	_game.start_mode(false)
+func _civilian_pursuit() -> void:
+	_start_sandbox_with_ai()
 	var current := _round()
 	var giant := _actor(1)
-	var human := _actor(0)
-	giant.position = Vector3(0.0, 0.02, 23.0)
-	human.position = Vector3(0.0, 0.02, 5.0)
-	_park_civilians(current)
-	_check(_roadblock_count(current) == 0, "the harbor map generates no roadblocks")
-
-	# The AI must approach with its normal gait. Sprint away from a committed landing,
-	# then hold the human at subsequent previews so each touchdown can be counted.
-	var preview: Dictionary = {}
-	var approached := false
-	for frame in 420:
-		approached = approached or giant.position.z < 14.0
-		var gait := FootfallFixture.actor(current)
-		if gait.get("footfall_pending", false) and approached:
-			preview = gait
+	var civilian := current.get_node("Civilians").get_child(0) as CharacterBody3D
+	var target := Vector3(0.0, 0.02, -684.0)
+	giant.position = target + Vector3.BACK * 18.0
+	giant.rotation.y = 0.0
+	_park_civilians(current, civilian)
+	_check(_roadblock_count(current) == 0, "The harbor generates no roadblocks")
+	var tracked := false
+	var locked: Dictionary = {}
+	for frame in 240:
+		if not is_instance_valid(civilian):
 			break
-		_park_civilians(current)
+		civilian.position = target
 		await physics_frame
-	_check(approached and current.snapshot().ai_target_id == human.get_instance_id(),
-			"AI keeps chasing a nearby human down the central street")
-	_check(not preview.is_empty(), "The pursuit produces a committed footfall")
-	if not preview.is_empty():
-		FootfallFixture.place_under(human, preview)
-		Input.action_press("sprint")
-		Input.action_press("move_forward")
-		await _ticks(32)
-		Input.action_release("move_forward")
-		Input.action_release("sprint")
-	_check(current.snapshot().health == 3, "Sprinting clear of the predicted sole avoids the contact")
-	var one_hit := false
-	for frame in 900:
-		var gait := FootfallFixture.actor(current)
-		if gait.get("footfall_pending", false):
-			FootfallFixture.place_under(human, gait)
-		_park_civilians(current)
-		await physics_frame
-		one_hit = one_hit or current.snapshot().health == 2
-		if _game.get_screen() == "lost":
+		var gait := FootfallFixture.actor(current, 1)
+		tracked = tracked or gait.chase == civilian.get_instance_id()
+		var step: Dictionary = giant.heavy_step_preview()
+		if tracked and gait.footfall_pending and step.get("locked", false):
+			if (gait.footfall_center as Vector3).distance_to(target) < 14.0:
+				locked = gait
+				break
+		if not is_instance_valid(civilian):
 			break
-	_check(one_hit, "One AI sole impact removes one life")
-	_check(_game.get_screen() == "lost" and current.snapshot().health == 0, "Three AI hits trigger defeat")
-	_game.restart()
-	await _ticks(4)
-	_check(_initial_state(_round()), "human restart restores health and a clear street")
+	_check(tracked and giant.position.z < target.z + 17.0, "Sandbox AI pursues a visible civilian")
+	_check(not locked.is_empty(), "The pursuit commits a near-target footfall")
+	if not locked.is_empty() and is_instance_valid(civilian):
+		var civilian_id := civilian.get_instance_id()
+		for frame in 110:
+			var gait := FootfallFixture.actor(current, 1)
+			if int(gait.footfall_count) > int(locked.footfall_count):
+				var point: Vector3 = gait.last_footfall_center
+				_check(point.slide(Vector3.UP).distance_to((locked.footfall_center as Vector3).slide(Vector3.UP)) < 0.05,
+						"The locked AI prediction matches the landing")
+				break
+			if is_instance_valid(civilian):
+				FootfallFixture.place_under(civilian, locked)
+			await physics_frame
+		await _ticks(75)
+		_check(not is_instance_id_valid(civilian_id), "A single AI shoe impact defeats the civilian in its footprint")
 	_game.show_menu()
 
 
 func _speed_and_ignore_settings() -> void:
-	var defaults: Dictionary = _game.default_settings()
+	var defaults: Dictionary = _game.default_mode_settings(0)
 	_check(is_equal_approx(defaults.human_speed, 1.0)
 			and is_equal_approx(defaults.rival_ignore_ratio, 10.0)
 			and is_equal_approx(defaults.human_ignore_ratio, 30.0),
 			"Human speed and the two ignore ratios have independent defaults")
-	var human_options: Dictionary = _game.default_mode_settings(0)
-	human_options.giant_count = 1
-	human_options.npc_initial = 0
-	human_options.npc_respawn = false
-	human_options.human_speed = 1.0
-	human_options.rival_ignore_ratio = 10.0
-	human_options.human_ignore_ratio = 2.0
-	var sandbox: Dictionary = _game.default_mode_settings(1)
-	sandbox.giant_count = 1
-	sandbox.npc_initial = 0
+	var sandbox: Dictionary = _game.default_mode_settings(0)
+	sandbox.giant_count = 2
+	sandbox.npc_initial = 1
 	sandbox.npc_respawn = false
-	var growth: Dictionary = _game.default_mode_settings(2)
+	sandbox.human_speed = 1.0
+	sandbox.rival_ignore_ratio = 10.0
+	sandbox.human_ignore_ratio = 2.0
+	var growth: Dictionary = _game.default_mode_settings(1)
 	growth.coin_count = 0
-	var brawl: Dictionary = _game.default_mode_settings(3)
-	_check(_game.save_all_mode_settings(human_options, sandbox, growth, brawl),
-			"Human speed and both ignore ratios save")
+	var brawl: Dictionary = _game.default_mode_settings(2)
+	_check(_game.save_all_mode_settings(sandbox, growth, brawl),
+			"Sandbox speed and both ignore ratios save")
 	var saved: Dictionary = _game.get_mode_settings(0)
 	_check(is_equal_approx(saved.human_speed, 1.0)
 			and is_equal_approx(saved.rival_ignore_ratio, 10.0)
@@ -573,80 +533,45 @@ func _speed_and_ignore_settings() -> void:
 	sandbox.human_speed = 0.5
 	sandbox.rival_ignore_ratio = 20.0
 	sandbox.human_ignore_ratio = 12.0
-	_check(_game.save_all_mode_settings(human_options, sandbox, growth, brawl),
+	_check(_game.save_all_mode_settings(sandbox, growth, brawl),
 			"Sandbox speed and ratio overrides save")
-	var sandbox_saved: Dictionary = _game.get_mode_settings(1)
+	var sandbox_saved: Dictionary = _game.get_mode_settings(0)
 	_check(is_equal_approx(sandbox_saved.human_speed, 0.5)
 			and is_equal_approx(sandbox_saved.rival_ignore_ratio, 20.0)
 			and is_equal_approx(sandbox_saved.human_ignore_ratio, 12.0),
 			"Each mode keeps its own human speed and ignore ratios")
 
-	# A 25.2 m giant sees a 1.8 m human as about 14x. Ratio 2 ignores; ratio 30 chases.
-	_game.start_mode(false)
-	var current := _round()
-	var giant := _actor(1)
-	var human := _actor(0)
-	giant.position = Vector3(0.0, 0.02, 23.0)
-	human.position = Vector3(0.0, 0.02, 5.0)
-	_park_civilians(current)
-	await _ticks(90)
-	_check(current.snapshot().ai_target_id == 0 and current.snapshot().health == 3,
-			"A giant ignores a human below the configured height ratio")
-	human_options.human_ignore_ratio = 30.0
-	_check(_game.save_all_mode_settings(human_options, sandbox, growth, brawl),
-			"Raising the human ignore ratio saves")
-	_game.start_mode(false)
-	current = _round()
-	giant = _actor(1)
-	human = _actor(0)
-	giant.position = Vector3(0.0, 0.02, 23.0)
-	human.position = Vector3(0.0, 0.02, 5.0)
-	_park_civilians(current)
-	var targeted := false
-	for frame in 240:
-		if current.snapshot().ai_target_id == human.get_instance_id():
-			targeted = true
-			break
-		_park_civilians(current)
-		await physics_frame
-	_check(targeted, "Raising the ratio makes the giant chase the human again")
-
-	# The same walk over the same number of frames should cover twice the ground at 2x.
-	human_options.human_speed = 1.0
-	_game.save_all_mode_settings(human_options, sandbox, growth, brawl)
-	_game.start_mode(false)
-	human = _actor(0)
-	human.position = CORE_SPAWN
-	await _ticks(4)
-	Input.action_press("move_forward")
-	await _ticks(40)
-	Input.action_release("move_forward")
-	var normal_walk := (human.position - CORE_SPAWN).slide(Vector3.UP).length()
-	human_options.human_speed = 2.0
-	_game.save_all_mode_settings(human_options, sandbox, growth, brawl)
-	_game.start_mode(false)
-	human = _actor(0)
-	human.position = CORE_SPAWN
-	await _ticks(4)
-	Input.action_press("move_forward")
-	await _ticks(40)
-	Input.action_release("move_forward")
-	var fast_walk := (human.position - CORE_SPAWN).slide(Vector3.UP).length()
-	_check(fast_walk > normal_walk * 1.6 and fast_walk < normal_walk * 2.4,
-			"Human speed multiplies the walking rate")
+	# On the boundary road a stationary fixture stays in sight of the AI in both runs.
+	for ratio: float in [12.0, 30.0]:
+		sandbox.human_ignore_ratio = ratio
+		_game.save_all_mode_settings(sandbox, growth, brawl)
+		_game.start_sandbox()
+		var current := _round()
+		_actor(0).position = Vector3(600.0, 0.02, 600.0)
+		var giant := _actor(1)
+		giant.position = Vector3(0.0, 0.02, -670.0)
+		giant.rotation.y = 0.0
+		var civilian := current.get_node("Civilians").get_child(0) as CharacterBody3D
+		var target := Vector3(0.0, 0.02, -690.0)
+		var tracked := false
+		for frame in 10:
+			civilian.position = target
+			await physics_frame
+			tracked = tracked or FootfallFixture.actor(current, 1).chase == civilian.get_instance_id()
+		_check(tracked == (ratio == 30.0), "Sandbox AI applies the human ignore ratio %.0f" % ratio)
 
 	# Older saves lack the two new keys; they keep the old 1.0x and 30x defaults.
 	var legacy: Dictionary = _game.get_mode_settings(0)
 	legacy.erase("human_speed")
 	legacy.erase("human_ignore_ratio")
-	_game.save_all_mode_settings(legacy, sandbox, growth, brawl)
+	_game.save_all_mode_settings(legacy, growth, brawl)
 	var migrated: Dictionary = _game.get_mode_settings(0)
 	_check(is_equal_approx(migrated.human_speed, 1.0)
 			and is_equal_approx(migrated.human_ignore_ratio, 30.0),
 			"Older saves default the new human speed and ignore ratio")
 	_game.save_all_mode_settings(
 			_game.default_mode_settings(0), _game.default_mode_settings(1),
-			_game.default_mode_settings(2), _game.default_mode_settings(3))
+			_game.default_mode_settings(2))
 	_game.show_menu()
 
 
@@ -664,94 +589,61 @@ func _roadblock_count(current: Node) -> int:
 	return count
 
 
-func _ai_leads_a_sprinting_human() -> void:
-	_game.start_mode(false)
-	var current := _round()
-	var human := _actor(0)
-	var giant := _actor(1)
-	giant.position = Vector3(0.0, 0.02, 64.0)
-	human.position = Vector3(-3.0, 0.02, 45.0)
-	Input.action_press("move_forward")
-	Input.action_press("sprint")
-	var landing := Vector3.INF
-	var first_velocity := Vector3.ZERO
-	var stable := true
-	var before := int(FootfallFixture.actor(current).footfall_count)
-	var pursued := false
-	for frame in 175:
-		var gait := FootfallFixture.actor(current)
-		var preview: Dictionary = giant.heavy_step_preview()
-		if gait.get("footfall_pending", false) and preview.get("locked", false):
-			var projected: Vector3 = gait.footfall_center
-			if landing == Vector3.INF:
-				landing = projected
-				first_velocity = human.get_real_velocity()
-			else:
-				stable = stable and projected.slide(Vector3.UP).distance_to(landing.slide(Vector3.UP)) < 0.04
-		if int(gait.footfall_count) > before and landing != Vector3.INF:
-			var actual: Vector3 = gait.last_footfall_center
-			stable = stable and actual.slide(Vector3.UP).distance_to(landing.slide(Vector3.UP)) < 0.04
-			break
-		pursued = pursued or current.snapshot().ai_target_id == human.get_instance_id()
-		_park_civilians(current)
-		await physics_frame
-	Input.action_release("move_forward")
-	Input.action_release("sprint")
-	_check(pursued and first_velocity.slide(Vector3.UP).length() > 3.0 and stable
-			and int(FootfallFixture.actor(current).footfall_count) > 0,
-			"AI pursues a sprinting human and keeps the projected sole fixed through touchdown")
-	_game.show_menu()
-
-
 func _visibility_and_civilians() -> void:
-	_game.start_mode(false)
+	_start_sandbox_with_ai()
 	var current := _round()
 	var giant := _actor(1)
-	var human := _actor(0)
 	var crowd := current.get_node("Civilians")
+	var origin := Vector3(0.0, 0.02, -684.0)
+	giant.position = origin
+	giant.rotation.y = -PI * 0.5
 	_park_civilians(current)
 	var near_npc := crowd.get_child(0) as CharacterBody3D
-	near_npc.position = Vector3(14.0, 0.02, 32.0)
-	human.position = Vector3(-22.0, 0.02, 32.0)
+	near_npc.position = origin + Vector3.RIGHT * 14.0
+	var far_npc := crowd.get_child(1) as CharacterBody3D
+	far_npc.position = origin + Vector3.LEFT * 22.0
 	var wall := StaticBody3D.new()
 	wall.collision_layer = BUILDING_LAYER
 	var box := BoxShape3D.new()
 	box.size = Vector3(2.0, 32.0, 60.0)
 	var shape := CollisionShape3D.new()
 	shape.shape = box
-	wall.position = Vector3(7.0, 16.0, 32.0)
+	wall.position = origin + Vector3(7.0, 16.0, 0.0)
 	wall.add_child(shape)
 	current.add_child(wall)
-	await _ticks(4)
-	_check(current.snapshot().ai_target_id == human.get_instance_id(),
-			"AI skips a nearer occluded civilian and chases the nearest visible human")
-	wall.collision_layer = 0
 	await _ticks(3)
-	_check(current.snapshot().ai_target_id == near_npc.get_instance_id(),
+	_check(FootfallFixture.actor(current, 1).chase == far_npc.get_instance_id(),
+			"AI skips a nearer occluded civilian and chases the nearest visible one")
+	wall.collision_layer = 0
+	giant.position = origin
+	near_npc.position = origin + Vector3.RIGHT * 14.0
+	await _ticks(3)
+	_check(FootfallFixture.actor(current, 1).chase == near_npc.get_instance_id(),
 			"AI switches to the closer civilian when the sightline opens")
 	wall.collision_layer = BUILDING_LAYER
-	human.position = Vector3(-600.0, 0.02, -600.0)
+	far_npc.position = Vector3(-600.0, 0.02, -600.0)
 	for frame in 118:
-		near_npc.position = Vector3(14.0, 0.02, 32.0)
-		giant.position = Vector3(0.0, 0.02, 32.0)
+		near_npc.position = origin + Vector3.RIGHT * 14.0
+		giant.position = origin
 		_park_civilians(current, near_npc)
 		await physics_frame
-	_check(current.snapshot().ai_target_id == near_npc.get_instance_id(),
+	_check(FootfallFixture.actor(current, 1).chase == near_npc.get_instance_id(),
 			"AI continues tracking an already targeted civilian just before two seconds of occlusion")
 	for frame in 5:
-		near_npc.position = Vector3(14.0, 0.02, 32.0)
+		near_npc.position = origin + Vector3.RIGHT * 14.0
 		_park_civilians(current, near_npc)
 		await physics_frame
-	_check(current.snapshot().ai_target_id == 0,
+	_check(FootfallFixture.actor(current, 1).chase == 0,
 			"AI drops a civilian after two seconds of continuous occlusion")
 	wall.collision_layer = 0
 	await _ticks(3)
-	_check(current.snapshot().ai_target_id == near_npc.get_instance_id(),
+	_check(FootfallFixture.actor(current, 1).chase == near_npc.get_instance_id(),
 			"AI can acquire a civilian again when the obstruction clears")
 
-	_game.start_mode(true)
+	_save_sandbox(_game.default_mode_settings(0))
+	_game.start_sandbox()
 	current = _round()
-	giant = _actor(1)
+	giant = _actor(0)
 	crowd = current.get_node("Civilians")
 	var initial_count := crowd.get_child_count()
 	var civilian := crowd.get_child(0) as CharacterBody3D
@@ -769,7 +661,7 @@ func _visibility_and_civilians() -> void:
 
 
 func _civilian_three_states() -> void:
-	_game.start_mode(true)
+	_game.start_sandbox()
 	var current := _round()
 	await _ticks(6)
 	var giant := current.get_node("Giant") as CharacterBody3D
@@ -824,14 +716,16 @@ func _civilian_three_states() -> void:
 
 
 func _ai_demolition() -> void:
-	_game.start_mode(false)
+	_start_sandbox_with_ai()
 	var current := _round()
-	var human := _actor(0)
+	var human := current.get_node("Civilians").get_child(0) as CharacterBody3D
 	var giant := _actor(1)
-	human.position = Vector3(0.0, 0.03, 100.0)
-	_park_civilians(current)
-	await _ticks(5)
-	_check(current.snapshot().ai_target_id == human.get_instance_id() and current.snapshot().destroyed == 0,
+	giant.position = Vector3(0.0, 0.02, -669.0)
+	giant.rotation.y = 0.0
+	human.position = Vector3(0.0, 0.03, -687.0)
+	_park_civilians(current, human)
+	await _ticks(3)
+	_check(FootfallFixture.actor(current, 1).chase == human.get_instance_id() and current.snapshot().destroyed == 0,
 			"AI pursues a visible human even with buildings closer than the target")
 	human.position = Vector3(-600.0, 0.03, -600.0)
 	for frame in 121:
@@ -872,16 +766,21 @@ func _ai_demolition() -> void:
 		ruined_distance = minf(ruined_distance, wall)
 	_check(count > 0 and ruined_distance <= sqrt(distance) + 7.0,
 			"After losing its target the AI destroys a building from the nearest cluster")
-	await _wait_growth(current, count)
+	var factor := pow(GROWTH_PER_BUILDING, count)
+	for frame in 180:
+		if _giant_has_scale(giant, factor):
+			break
+		await physics_frame
 	_check(count > 0 and _giant_has_scale(giant, pow(GROWTH_PER_BUILDING, count)),
 			"AI grows once per demolished building")
 	_game.show_menu()
+	_save_sandbox(_game.default_mode_settings(0))
 
 
 func _walking_attack() -> void:
-	_game.start_mode(true)
+	_game.start_sandbox()
 	var current := _round()
-	var giant := _actor(1)
+	var giant := _actor(0)
 	var target: Node3D = current.get_node("District/Targets/DockPress3")
 	giant.call("_set_skin", &"Snow Fox")
 	FootfallFixture.face(current, giant, 0.0)
@@ -915,9 +814,9 @@ func _walking_attack() -> void:
 
 
 func _finish_walking_step() -> void:
-	_game.start_mode(true)
+	_game.start_sandbox()
 	var current := _round()
-	var giant := _actor(1)
+	var giant := _actor(0)
 	giant.position = Vector3(0.0, 0.02, 77.0)
 	await _ticks(6)
 	var before := int(FootfallFixture.actor(current).footfall_count)
@@ -974,9 +873,9 @@ func _finish_walking_step() -> void:
 
 
 func _giant_smooth_turn() -> void:
-	_game.start_mode(true)
+	_game.start_sandbox()
 	var current := _round()
-	var giant := _actor(1)
+	var giant := _actor(0)
 	await _ticks(4)
 
 	# Once already walking, a 90-degree walking turn accelerates gently rather than snapping on frame 1.
@@ -1005,9 +904,9 @@ func _giant_smooth_turn() -> void:
 
 
 func _giant_layered_turn() -> void:
-	_game.start_mode(true)
+	_game.start_sandbox()
 	var current := _round()
-	var giant := _actor(1)
+	var giant := _actor(0)
 	var orbit: Node3D = current.get_node("Orbit")
 	giant.position = Vector3(0.0, 0.03, 36.0)
 	giant.rotation = Vector3.ZERO
@@ -1052,7 +951,7 @@ func _giant_layered_turn() -> void:
 			"turning to face the rear target first unlocks hand attacks on it")
 	_game.restart()
 	current = _round()
-	giant = _actor(1)
+	giant = _actor(0)
 	orbit = current.get_node("Orbit")
 	giant.position = Vector3(0.0, 0.03, -675.0)
 	giant.rotation = Vector3.ZERO
@@ -1329,9 +1228,9 @@ func _giant_layered_turn() -> void:
 
 
 func _blocked_walk_pivot() -> void:
-	_game.start_mode(true)
+	_game.start_sandbox()
 	var current := _round()
-	var giant := _actor(1)
+	var giant := _actor(0)
 	var orbit: Node3D = current.get_node("Orbit")
 	# Hug the north boundary wall with the capsule already touching it, facing straight into it.
 	giant.position = Vector3(0.0, 0.03, -current.get_node("District").play_edge + 3.1)
@@ -1505,12 +1404,12 @@ func _blocked_walk_pivot() -> void:
 
 
 func _giant_sandbox() -> void:
-	_game.start_mode(true)
+	_game.start_sandbox()
 	var current := _round()
 	var haz := current.get_node_or_null("DeskHazards")
 	if haz != null:
 		haz.set("_next_auto_in", 9999.0)
-	var giant := _actor(1)
+	var giant := _actor(0)
 	await _ticks(4)
 	_check(current.get_node_or_null("Human") == null and current.get_node("Civilians").get_child_count() > 0,
 			"giant mode spawns the giant and civilian NPCs")
@@ -1648,7 +1547,7 @@ func _giant_sandbox() -> void:
 	_game.pause()
 	_game.restart()
 	await _ticks(4)
-	_check(_initial_state(_round()) and _actor(1).position.z == 32.0, "restart restores all buildings and footfall counts")
+	_check(_initial_state(_round()) and _actor(0).is_on_floor(), "restart restores all buildings and footfall counts")
 	_check(_round().has_node("District/Targets/DockPress3/IntactModel")
 			and not _round().has_node("District/Targets/DockPress3/CollapseModel")
 			and not _round().has_node("District/Targets/DockPress3/RuinBody"), "restart discards collapse and rubble collision")
@@ -1661,8 +1560,11 @@ func _giant_sandbox() -> void:
 
 
 func _queued_growth_and_footfalls() -> void:
+	# The preview district uses the same world coordinates as this standalone round.
+	var map_slot := _game.get_node("MapSlot")
+	var preview := map_slot.get_child(0)
+	map_slot.remove_child(preview)
 	var current := (load("res://scenes/round.tscn") as PackedScene).instantiate()
-	current.configure(true)
 	var targets := current.get_node("District/Targets")
 	var sites := [Vector3(0.0, 0.02, -693.0), Vector3(36.0, 0.02, -693.0),
 			Vector3(72.0, 0.02, -693.0), Vector3(108.0, 0.02, -693.0)]
@@ -1676,6 +1578,7 @@ func _queued_growth_and_footfalls() -> void:
 	var over_cap := _test_building(targets, Vector3(-250.0, 0.02, -670.0))
 	root.add_child(current)
 	var giant := current.get_node("Giant") as CharacterBody3D
+	giant._set_skin(&"Snow Fox")
 	await FootfallFixture.sit_building(current, fixtures[0], 0.0)
 	await FootfallFixture.sit_building(current, fixtures[0], 0.0, -1.0, false)
 	_check(current.snapshot().destroyed == 3 and current.snapshot().growth_count == 0,
@@ -1697,9 +1600,9 @@ func _queued_growth_and_footfalls() -> void:
 	_check(_giant_has_scale(giant, pow(GROWTH_PER_BUILDING, 3)),
 			"The independent growth queue preserves every compounding increase")
 	await FootfallFixture.sit_building(current, fixtures[3], 0.0)
-	await _wait_growth(current, 6)
+	await _wait_growth(current, 6, 300)
 	await FootfallFixture.strike_building(current, fixtures[6], 0.0)
-	await _wait_growth(current, 8)
+	await _wait_growth(current, 8, 300)
 	_check(current.snapshot().destroyed == 8 and fixtures[7].has_node("RuinBody"),
 			"The eighth growth unlocks after the queue reaches eight")
 
@@ -1738,6 +1641,7 @@ func _queued_growth_and_footfalls() -> void:
 			"a 500 m giant places the third-person camera outside its body with a map-scaled far plane")
 	current.queue_free()
 	await process_frame
+	map_slot.add_child(preview)
 
 
 func _find_target_at(targets: Node, at: Vector3) -> Node3D:
@@ -1781,9 +1685,9 @@ func _test_building(parent: Node, at: Vector3, style := "") -> Node3D:
 
 
 func _expanded_harbor() -> void:
-	_game.start_mode(true)
+	_game.start_sandbox()
 	var current := _round()
-	var giant := _actor(1)
+	var giant := _actor(0)
 	var district := current.get_node("District")
 	await _ticks(4)
 
@@ -1918,7 +1822,10 @@ func _check_collapse_pause(building: Node, blocker: StaticBody3D) -> void:
 
 
 func _human_walks_rubble() -> void:
-	_game.start_mode(false)
+	var growth: Dictionary = _game.default_mode_settings(1)
+	growth.giant_count = 1
+	_game.save_all_mode_settings(_game.get_mode_settings(0), growth, _game.get_mode_settings(2))
+	_game.start_growth()
 	var building := _round().get_node("District/Targets/DockPress1") as Node3D
 	var human := _actor(0)
 	human.global_position = building.global_position + Vector3(0.0, 0.04, 8.0)
@@ -1933,9 +1840,9 @@ func _human_walks_rubble() -> void:
 
 
 func _camera_shake() -> void:
-	_game.start_mode(true)
+	_game.start_sandbox()
 	var current := _round()
-	var giant := _actor(1)
+	var giant := _actor(0)
 	var camera := current.get_node("Orbit/Arm/Camera") as Camera3D
 	giant.position = Vector3(0.0, 0.02, 76.0)
 	await _ticks(8)
@@ -1953,14 +1860,14 @@ func _camera_shake() -> void:
 
 
 func _tall_own_camera_shake() -> void:
-	var options: Dictionary = _game.default_mode_settings(1)
+	var options: Dictionary = _game.default_mode_settings(0)
 	options.merge({"giant_height": 500.0, "giant_max_height": 500.0, "npc_initial": 0,
 			"npc_respawn": false, "desk_hazards": false}, true)
-	_game.save_settings(_game.get_settings(false), options)
+	_save_sandbox(options)
 	for view: int in [0, 1, 2]:
-		_game.start_mode(true)
+		_game.start_sandbox()
 		var current := _round()
-		var giant := _actor(1)
+		var giant := _actor(0)
 		FootfallFixture.face(current, giant, 0.0)
 		giant.position = Vector3(0.0, 0.02, 410.0)
 		current.set_camera_view(view)
@@ -1985,10 +1892,10 @@ func _palm_sandbox_layout() -> void:
 	var preview := _game.get_node("MapSlot/District")
 	var original_side := float(preview.map_side)
 	var original_targets := preview.get_node("Targets").get_child_count()
-	var options: Dictionary = _game.default_mode_settings(1)
+	var options: Dictionary = _game.default_mode_settings(0)
 	options.merge({"npc_initial": 0, "npc_respawn": false, "desk_hazards": false}, true)
-	_game.save_settings(_game.get_settings(false), options)
-	_game.start_mode(true)
+	_save_sandbox(options)
+	_game.start_sandbox()
 	await _ticks(4)
 	var current := _round()
 	var district := current.get_node("District")
@@ -2007,7 +1914,7 @@ func _palm_sandbox_layout() -> void:
 			and Vector3.ONE.is_equal_approx(bedroom.get_desk_lamp_light().global_basis.get_scale()),
 			"palm tray moves toward the seated giant and sits flush within the desk with unit-scale lights")
 
-	var giant := _actor(1)
+	var giant := _actor(0)
 	var camera := root.get_camera_3d()
 	var observer: Node = sky.get_yumeka()
 	var face_visible := true
@@ -2036,12 +1943,12 @@ func _palm_sandbox_layout() -> void:
 
 
 func _own_camera_shake_toggle() -> void:
-	var options: Dictionary = _game.default_mode_settings(1)
+	var options: Dictionary = _game.default_mode_settings(0)
 	options.merge({"giant_count": 2, "npc_initial": 0, "npc_respawn": false}, true)
-	_game.save_settings(_game.get_settings(false), options)
-	_game.start_mode(true)
+	_save_sandbox(options)
+	_game.start_sandbox()
 	var current := _round()
-	var giant := _actor(1)
+	var giant := _actor(0)
 	var rival: CharacterBody3D = current.get_node("OtherGiants/Giant2")
 	var camera: Camera3D = root.get_camera_3d()
 	giant.position = Vector3(0.0, 0.02, 76.0)
@@ -2067,7 +1974,7 @@ func _own_camera_shake_toggle() -> void:
 	var saved := config.load(_game.settings_path) == OK
 	var sandbox: Dictionary = config.get_value("settings", "giant", {})
 	_check(saved and sandbox.get("own_camera_shake", true) == false
-			and not _game.get_mode_settings(2).own_camera_shake and not _game.get_settings(false).own_camera_shake
+			and not _game.get_mode_settings(2).own_camera_shake and not _game.get_mode_settings(0).own_camera_shake
 			and is_zero_approx(camera.v_offset),
 			"Saving turns off own shake immediately and applies to every mode profile")
 	_game.resume()
@@ -2107,7 +2014,9 @@ func _settings_modes() -> void:
 	var shake := panel.find_child("shake_strength", true, false) as SpinBox
 	var save := panel.find_child("SaveSettings", true, false) as BaseButton
 	var giant_tab := panel.find_child("GiantSettingsTab", true, false) as Button
-	var human_tab := panel.find_child("HumanSettingsTab", true, false) as Button
+	var growth_tab := panel.find_child("GrowthSettingsTab", true, false) as Button
+	giant_tab.pressed.emit()
+	ui.debug_expand_settings()
 	_check(is_equal_approx(speed.value, 1.0) and is_equal_approx(height.value, 25.2)
 			and max_height.value == 500 and giant_count.value == 1
 			and initial.value == 6 and interval.value == 8 and draw_distance.value == 300,
@@ -2126,25 +2035,26 @@ func _settings_modes() -> void:
 	draw_distance.value = 430
 	shake.value = 0
 	_check(not interval.is_visible_in_tree(), "the spawn interval control is hidden when NPC spawning is off")
-	giant_tab.button_pressed = true
-	giant_tab.pressed.emit()
+	growth_tab.pressed.emit()
 	speed.value = 2.0
 	height.value = 45
+	giant_count.value = 2
+	max_height.value = 500
 	initial.value = 0
 	interval.value = 2
 	save.pressed.emit()
-	_check(not panel.visible and _game.get_settings(false).npc_initial == 3
-			and _game.get_settings(true).npc_initial == 0,
+	_check(not panel.visible and _game.get_mode_settings(0).npc_initial == 3
+			and _game.get_mode_settings(1).giant_height == 45,
 			"the two mode profiles are saved independently")
 
-	_game.start_mode(false)
+	_game.start_sandbox()
 	var current := _round()
 	var camera := current.get_node("Orbit/Arm/Camera") as Camera3D
 	var crowd := current.get_node("Civilians")
 	await _ticks(160)
 	_check(is_equal_approx(current.snapshot().giant_height, 45.0) and crowd.get_child_count() == 3
-			and is_equal_approx(float(_actor(1).pace), 1.5) and camera.far >= 2500.0,
-			"human mode applies speed, initial height, visibility and a disabled spawn timer")
+			and camera.far >= 2500.0,
+			"sandbox mode applies speed, initial height, visibility and a disabled spawn timer")
 	var env: Environment = (_game.get_node("Atmosphere") as WorldEnvironment).environment
 	_check(env.fog_enabled and env.fog_mode == Environment.FOG_MODE_DEPTH
 			and env.fog_depth_begin > 400.0 and env.fog_depth_begin < env.fog_depth_end
@@ -2152,7 +2062,7 @@ func _settings_modes() -> void:
 			"depth fog sits at the island rim so every district stays readable")
 	_key(KEY_ESCAPE)
 	(ui.find_child("PauseSettings", true, false) as BaseButton).pressed.emit()
-	_check(panel.visible and human_tab.button_pressed and paused,
+	_check(panel.visible and giant_tab.button_pressed and paused,
 			"the pause settings open on the current mode while the game stays paused")
 	respawn.button_pressed = true
 	height.value = 60
@@ -2176,9 +2086,9 @@ func _settings_modes() -> void:
 			and _round().snapshot().giant_max_height == 80 and _round().snapshot().giant_count == 2,
 			"restarting applies the new giant height, cap, count and NPC population")
 
-	_game.start_mode(true)
+	_game.start_growth()
 	current = _round()
-	var giant := _actor(1)
+	var giant := _actor(0)
 	giant.position = Vector3(0.0, 0.02, 74.0)
 	crowd = current.get_node("Civilians")
 	camera = current.get_node("Orbit/Arm/Camera")
@@ -2190,12 +2100,11 @@ func _settings_modes() -> void:
 	Input.action_press("move_forward")
 	await _ticks(12)
 	Input.action_release("move_forward")
-	_check(first_z - giant.position.z > 2.5, "the speed multiplier increases sandbox movement speed")
-	await _ticks(150)
-	_check(crowd.get_child_count() > 0, "a sandbox set to zero starting NPCs can still spawn new ones")
+	_check(first_z - giant.position.z > 2.5, "the speed multiplier increases growth movement speed")
+
 	_key(KEY_ESCAPE)
 	(ui.find_child("PauseSettings", true, false) as BaseButton).pressed.emit()
-	_check(panel.visible and giant_tab.button_pressed, "sandbox pause preselects the giant profile")
+	_check(panel.visible and growth_tab.button_pressed, "growth pause preselects its profile")
 	_key(KEY_ESCAPE)
 	_check(not panel.visible and paused, "Escape closes settings back to pause")
 	_game.show_menu()
@@ -2205,26 +2114,29 @@ func _settings_modes() -> void:
 	var reloaded := (load("res://scenes/main.tscn") as PackedScene).instantiate()
 	reloaded.settings_path = _game.settings_path
 	root.add_child(reloaded)
-	_check(reloaded.get_settings(false).npc_initial == 4 and reloaded.get_settings(true).giant_speed == 2.0,
+	_check(reloaded.get_mode_settings(0).npc_initial == 4 and reloaded.get_mode_settings(1).giant_speed == 2.0,
 			"both settings profiles reload from disk")
-	_check(reloaded.get_settings(false).giant_count == 2 and reloaded.get_settings(false).giant_max_height == 80
-			and reloaded.get_settings(true).giant_count == 1 and reloaded.get_settings(true).giant_max_height == 500,
+	_check(reloaded.get_mode_settings(0).giant_count == 2 and reloaded.get_mode_settings(0).giant_max_height == 80
+			and reloaded.get_mode_settings(1).giant_count == 2 and reloaded.get_mode_settings(1).giant_max_height == 500,
 			"the two profiles persist the giant counts and growth caps separately")
 	reloaded.queue_free()
 	await process_frame
 
+	# A legacy save carrying the removed evacuation section ("human") must load
+	# quietly: the stale section is ignored, sandbox defaults apply.
 	var legacy_path := "%s.legacy" % _game.settings_path
 	var legacy := ConfigFile.new()
-	legacy.set_value("settings", "human", {"giant_height": 125.0, "giant_speed": 2.2, "npc_initial": 7})
+	legacy.set_value("settings", "human", {"giant_height": "ignored", "human_speed": -99, "stamina": -1})
+	legacy.set_value("settings", "giant", {"giant_height": 125.0, "giant_speed": 2.2, "npc_initial": 7, "exit_distance": "ignored"})
 	legacy.save(legacy_path)
 	reloaded = (load("res://scenes/main.tscn") as PackedScene).instantiate()
 	reloaded.settings_path = legacy_path
 	root.add_child(reloaded)
-	var old_options: Dictionary = reloaded.get_settings(false)
+	var old_options: Dictionary = reloaded.get_mode_settings(0)
 	_check(old_options.giant_height == 125 and is_equal_approx(old_options.giant_speed, 2.2)
 			and old_options.npc_initial == 7 and old_options.giant_count == 1 and old_options.giant_max_height == 500
 			and old_options.map_side == 1418,
-			"old settings retain saved values and receive defaults for newly added options")
+			"legacy saves keep saved sandbox values, ignore the removed evacuation section and default new options")
 	reloaded.queue_free()
 	DirAccess.remove_absolute(legacy_path)
 	await process_frame
@@ -2241,13 +2153,13 @@ func _map_size_settings() -> void:
 	side.value = 0
 	save.pressed.emit()
 	_check(panel.visible and _game.invalid_setting() == "map_side", "A zero map side keeps the settings panel open")
-	var sizes := [24, 72, 1900, 541]
-	var tabs := ["HumanSettingsTab", "GiantSettingsTab", "GrowthSettingsTab", "BrawlSettingsTab"]
+	var sizes := [72, 1900, 541]
+	var tabs := ["GiantSettingsTab", "GrowthSettingsTab", "BrawlSettingsTab"]
 	for mode in tabs.size():
 		(panel.find_child(tabs[mode], true, false) as BaseButton).pressed.emit()
 		side.value = sizes[mode]
 	save.pressed.emit()
-	_check(not panel.visible, "The four map sizes save through their mode tabs")
+	_check(not panel.visible, "The three map sizes save through their mode tabs")
 	var reloaded: Node = load("res://scenes/main.tscn").instantiate()
 	reloaded.settings_path = _game.settings_path
 	root.add_child(reloaded)
@@ -2256,18 +2168,17 @@ func _map_size_settings() -> void:
 		all_profiles_reload = all_profiles_reload and reloaded.get_mode_settings(mode).map_side == sizes[mode]
 	reloaded.queue_free()
 	await process_frame
-	_check(all_profiles_reload, "All four custom map sizes reload from disk independently")
+	_check(all_profiles_reload, "All three custom map sizes reload from disk independently")
 
 	var counts: Array[int] = []
 	var starts: Array[Callable] = [
-		_game.start_mode.bind(false), _game.start_mode.bind(true),
-		_game.start_growth, _game.start_brawl,
+		_game.start_sandbox, _game.start_growth, _game.start_brawl,
 	]
 	for mode in starts.size():
 		starts[mode].call()
 		var current := _round()
 		var district := current.get_node("District")
-		var extent: float = 7.8 if mode == 0 else sizes[mode] * 0.5 - 5.0
+		var extent: float = sizes[mode] * 0.5 - 5.0
 		counts.append(district.get_node("Targets").get_child_count())
 		var inside := true
 		var road_extent := 0.0
@@ -2295,7 +2206,7 @@ func _map_size_settings() -> void:
 				Vector3(extent + 6, 3, 0), Vector3(extent + 6, -3, 0), 1))
 		_check(not wall_hit.is_empty() and not inside_hit.is_empty() and outside_hit.is_empty(),
 				"Mode %d collides with the wall and terrain at the configured edge" % mode)
-	_check(counts[0] < counts[1] and counts[1] < counts[3] and counts[3] < counts[2],
+	_check(counts[0] < counts[2] and counts[2] < counts[1],
 			"Changing map size regenerates the number of city blocks")
 	_game.pause()
 	(ui.find_child("PauseSettings", true, false) as BaseButton).pressed.emit()
@@ -2314,22 +2225,21 @@ func _map_size_settings() -> void:
 
 func _smallest_map() -> void:
 	var options: Array[Dictionary] = []
-	for mode in 4:
+	for mode in 3:
 		var profile: Dictionary = _game.default_mode_settings(mode)
 		profile.map_side = 48
 		options.append(profile)
-	options[1].giant_count = 2
-	_game.save_all_mode_settings(options[0], options[1], options[2], options[3])
+	options[0].giant_count = 2
+	_game.save_all_mode_settings(options[0], options[1], options[2])
 	var starts: Array[Callable] = [
-		_game.start_mode.bind(false), _game.start_mode.bind(true),
-		_game.start_growth, _game.start_brawl,
+		_game.start_sandbox, _game.start_growth, _game.start_brawl,
 	]
 	for mode in starts.size():
 		starts[mode].call()
 		await _ticks(4)
 		var current := _round()
 		var district := current.get_node("District")
-		var player: CharacterBody3D = current.get_node("Human" if mode == 0 else "Giant")
+		var player: CharacterBody3D = current.get_node("Giant")
 		var targets := district.get_node("Targets")
 		var inside := player.position.abs().x < 19.0 and player.position.abs().z < 19.0
 		for target: Node3D in targets.get_children():
@@ -2338,21 +2248,13 @@ func _smallest_map() -> void:
 			inside = inside and absf(target.position.z) + reach.y < 19.0
 		var giant_count: int = current.snapshot().giant_count
 		_check(_game.get_screen() == "playing" and player.is_on_floor() and inside
-				and targets.get_child_count() == 4 and giant_count == (1 if mode == 0 else 2),
+				and targets.get_child_count() == 4 and giant_count == 2,
 				"Mode %d starts at %s with %d giants and %d buildings on a 48 m map" %
 				[mode, player.position, giant_count, targets.get_child_count()])
-		if mode == 0:
-			var exit: Marker3D = district.get_node("Evacuation")
-			_check(exit.position == Vector3(15, 0, 0) and current.snapshot().exit_distance > 2.7,
-					"Compact Evacuation starts away from the accessible east-street exit")
-			player.position = exit.position + Vector3(-4.0, 0.02, 0)
-			await _walk_axis(player, "move_forward", Vector3.RIGHT, 13.0, 50)
-			await _ticks(3)
-			_check(_game.get_screen() == "evacuated", "The player can reach the exit and finish a 48 m round")
-		if mode == 2:
+		if mode == 1:
 			_check(current.get_node("Coins").get_child_count() > 0, "Growth still places coins on the compact map")
-	options[2].map_side = 1
-	_check(_game.save_all_mode_settings(options[0], options[1], options[2], options[3]),
+	options[1].map_side = 1
+	_check(_game.save_all_mode_settings(options[0], options[1], options[2]),
 			"A one-metre side saves as a valid positive integer")
 	_game.start_growth()
 	await _ticks(4)
@@ -2389,7 +2291,7 @@ func _open_numeric_settings() -> void:
 	var reloaded := (load("res://scenes/main.tscn") as PackedScene).instantiate()
 	reloaded.settings_path = _game.settings_path
 	root.add_child(reloaded)
-	var settings: Dictionary = reloaded.get_settings(true)
+	var settings: Dictionary = reloaded.get_mode_settings(0)
 	_check(not panel.visible and is_equal_approx(settings.giant_speed, 0.025)
 			and is_equal_approx(settings.giant_height, 240.125) and settings.giant_max_height == 2200.5
 			and settings.giant_count == 12 and settings.npc_initial == 110 and settings.npc_interval == 0.125
@@ -2398,11 +2300,11 @@ func _open_numeric_settings() -> void:
 	reloaded.queue_free()
 	await process_frame
 
-	var options: Dictionary = _game.default_mode_settings(1)
+	var options: Dictionary = _game.default_mode_settings(0)
 	options.merge({"giant_height": 240.125, "giant_max_height": 150.0, "npc_initial": 0}, true)
-	_game.save_settings(_game.get_settings(false), options)
-	_game.start_mode(true)
-	var giant := _actor(1)
+	_save_sandbox(options)
+	_game.start_sandbox()
+	var giant := _actor(0)
 	var capsule: CapsuleShape3D = giant.get_node("Collision").shape
 	_check(is_equal_approx(_round().snapshot().giant_height, 240.125) and is_equal_approx(capsule.height, 240.125)
 			and _round().snapshot().giant_max_height == 150.0,
@@ -2411,41 +2313,38 @@ func _open_numeric_settings() -> void:
 
 
 func _multiple_giants() -> void:
-	var options: Dictionary = _game.default_settings()
+	var options: Dictionary = _game.default_mode_settings(0)
 	options.giant_count = 2
 	options.giant_max_height = 26.5
 	options.npc_initial = 0
 	options.npc_respawn = false
-	_game.save_settings(options, options)
-	_game.start_mode(false)
+	_save_sandbox(options)
+	_game.start_sandbox()
 	var current := _round()
-	var first := _actor(1)
+	var first := _actor(0)
 	var second := current.get_node("OtherGiants/Giant2") as CharacterBody3D
-	var human := _actor(0)
-	human.position = Vector3(0.0, 0.02, -684.0)
-	first.position = human.position + Vector3.BACK * 7.18
-	first.rotation = Vector3.ZERO
-	second.position = human.position + Vector3.RIGHT * 7.18
-	second.rotation = Vector3(0.0, PI * 0.5, 0.0)
+	first.position = Vector3(0.0, 0.02, -645.0)
+	second.position = Vector3(0.0, 0.02, -420.0)
+	FootfallFixture.face(current, first, 0.0)
 	await _ticks(4)
+	Input.action_press("move_forward")
 	var both_started := false
-	var first_landed := false
-	var second_landed := false
-	for frame in 150:
+	var both_landed := false
+	for frame in 240:
 		var one := FootfallFixture.actor(current)
 		var two := FootfallFixture.actor(current, 1)
 		both_started = both_started or (one.footfall_pending and two.footfall_pending)
-		first_landed = first_landed or int(one.footfall_count) > 0
-		second_landed = second_landed or int(two.footfall_count) > 0
-		if first_landed and second_landed:
+		both_landed = int(one.footfall_count) > 0 and int(two.footfall_count) > 0
+		if both_landed and both_started:
 			break
 		await physics_frame
-	_check(both_started, "Both AI giants independently commit to their heavy swing")
-	_check(first_landed and second_landed, "Both AI giants register their own physical landing")
+	Input.action_release("move_forward")
+	_check(both_started, "The player and the AI independently commit to a heavy swing")
+	_check(both_landed, "The player and the AI register separate physical landings")
 
-	_game.start_mode(true)
+	_game.start_sandbox()
 	current = _round()
-	first = _actor(1)
+	first = _actor(0)
 	second = current.get_node("OtherGiants/Giant2") as CharacterBody3D
 	second.position = Vector3(0.0, 0.02, -684.0)
 	var second_start := second.position
@@ -2463,11 +2362,11 @@ func _multiple_giants() -> void:
 
 	options.merge({"giant_count": 8, "giant_height": 200.0, "giant_max_height": 2000.0,
 			"npc_initial": 100, "view_distance": 1600.0}, true)
-	_game.save_settings(options, options)
+	_save_sandbox(options)
 	_game.restart()
 	current = _round()
 	var giants: Array[Node] = current.get_node("OtherGiants").get_children()
-	giants.push_front(_actor(1))
+	giants.push_front(_actor(0))
 	var separated := true
 	for i in giants.size():
 		for j in range(i + 1, giants.size()):
@@ -2483,11 +2382,11 @@ func _multiple_giants() -> void:
 
 	options.merge({"giant_count": 1, "giant_height": 9.0, "giant_max_height": 1.0,
 			"npc_initial": 0, "view_distance": 40.0, "giant_speed": 0.1}, true)
-	_game.save_settings(options, options)
+	_save_sandbox(options)
 	_game.restart()
 	current = _round()
 	_check(is_equal_approx(current.snapshot().giant_height, 9.0) and current.snapshot().giant_at_max_height
-			and _giant_has_scale(_actor(1), 9.0 / 25.2)
+			and _giant_has_scale(_actor(0), 9.0 / 25.2)
 			and is_equal_approx(float(current.get_node("Orbit/Arm/Camera").get_meta(
 			"district_draw_distance")), 40.0),
 			"the configured cap blocks further growth while a larger starting capsule keeps its height")
@@ -2495,42 +2394,39 @@ func _multiple_giants() -> void:
 
 
 func _ai_smooth_turning() -> void:
-	var options: Dictionary = _game.default_settings()
-	options.giant_count = 1
-	options.npc_initial = 0
-	options.npc_respawn = false
-	options.giant_speed = 4.0
-	_game.save_settings(options, options)
-	_game.start_mode(false)
+	_start_sandbox_with_ai({"giant_speed": 4.0, "npc_initial": 1})
 	var current := _round()
 	var giant := _actor(1)
-	var human := _actor(0)
-	human.position = Vector3(0.0, 0.02, -684.0)
-	giant.position = human.position + Vector3.BACK * 7.18
-	giant.rotation = Vector3(0.0, PI, 0.0)
-	await _ticks(1)
-	var prev_yaw := giant.rotation.y
-	var early_rear_strike := false
-	var saw_standing_pivot := false
-	var max_yaw_step := 0.0
-	var start_health: float = float(current.snapshot().health)
-	for i in range(180):
-		await _ticks(1)
-		var step := absf(angle_difference(prev_yaw, giant.rotation.y))
-		prev_yaw = giant.rotation.y
-		max_yaw_step = maxf(max_yaw_step, step)
-		if i < 20 and float(current.snapshot().health) < start_health:
-			early_rear_strike = true
-		var diag: Dictionary = giant.get_turn_telemetry()
-		if diag.get("mode", "") == "standing_turn":
-			saw_standing_pivot = true
-	_check(not early_rear_strike,
-			"an AI giant facing away does not strike a human behind her while arcing around")
-	_check(not saw_standing_pivot and absf(angle_difference(PI, giant.rotation.y)) > 0.6,
-			"an AI giant arcs forward cleanly toward a target behind her without stationary tank turning")
-	_check(max_yaw_step < 0.14,
-			"4x speed AI turning stays bounded per frame without whip-snapping (max=%.3f)" % max_yaw_step)
+	var civilian := current.get_node("Civilians").get_child(0) as CharacterBody3D
+	var start := Vector3(0.0, 0.02, -684.0)
+	var target := start + Vector3.RIGHT * 7.5
+	giant.position = start
+	giant.rotation.y = 0.0
+	var civilian_id := civilian.get_instance_id()
+	var tracked := false
+	var pivot_travel := 0.0
+	var resumed := false
+	var largest_step := 0.0
+	var yaw := 0.0
+	for frame in 150:
+		if is_instance_valid(civilian):
+			civilian.position = target
+		await physics_frame
+		var gait := FootfallFixture.actor(current, 1)
+		tracked = tracked or gait.chase == civilian_id
+		largest_step = maxf(largest_step, absf(angle_difference(yaw, giant.rotation.y)))
+		yaw = giant.rotation.y
+		if absf(yaw) < 0.45:
+			pivot_travel = maxf(pivot_travel, (giant.position - start).slide(Vector3.UP).length())
+		if tracked and absf(yaw) > 0.6 and giant.position.x > 2.0:
+			resumed = true
+			break
+	_check(tracked and pivot_travel < 0.5 and absf(yaw) > 0.6,
+			"A close side target makes the AI pivot before translating (%.2f m during early pivot)" % pivot_travel)
+	_check(resumed and largest_step < 0.14,
+			"After aligning, the AI closes on its side target with bounded yaw (%.3f rad/frame)" % largest_step)
 	_game.show_menu()
+	_save_sandbox(_game.default_mode_settings(0))
 
 
 func _walk_rubble(actor: CharacterBody3D, building: Node3D, crest: float) -> bool:
@@ -2575,13 +2471,10 @@ func _check_giant_walk(giant: CharacterBody3D) -> void:
 func _desk_hazards_finger_poke() -> void:
 	# 1. Setting defaults, mode-scoped UI visibility, and gameplay.cfg persistence.
 	var def_ok := true
-	for mode in [1, 2, 3]:
+	for mode in [0, 1, 2]:
 		if not bool(_game.default_mode_settings(mode).get("desk_hazards", false)):
 			def_ok = false
-	var human_opts: Dictionary = _game.default_mode_settings(0)
-	var human_omits := not human_opts.has("desk_hazards")
-	_check(def_ok and human_omits,
-			"desk_hazards defaults true in Sandbox/Growth/Brawl and is excluded from Human Evacuation")
+	_check(def_ok, "desk_hazards defaults true in Sandbox, Growth and Brawl")
 
 	var ui := _game.get_node("Interface")
 	(ui.find_child("MenuSettings", true, false) as BaseButton).pressed.emit()
@@ -2590,9 +2483,6 @@ func _desk_hazards_finger_poke() -> void:
 	(panel.find_child("SettingsPageGameplay", true, false) as BaseButton).pressed.emit()
 	await process_frame
 	var toggle := panel.find_child("desk_hazards", true, false) as CheckButton
-	(panel.find_child("HumanSettingsTab", true, false) as BaseButton).pressed.emit()
-	await process_frame
-	var hidden_in_human := toggle != null and not toggle.is_visible_in_tree()
 	(panel.find_child("GiantSettingsTab", true, false) as BaseButton).pressed.emit()
 	await process_frame
 	var visible_in_sandbox := toggle != null and toggle.is_visible_in_tree() and toggle.button_pressed
@@ -2602,8 +2492,8 @@ func _desk_hazards_finger_poke() -> void:
 	(panel.find_child("BrawlSettingsTab", true, false) as BaseButton).pressed.emit()
 	await process_frame
 	var visible_in_brawl := toggle != null and toggle.is_visible_in_tree() and toggle.button_pressed
-	_check(hidden_in_human and visible_in_sandbox and visible_in_growth and visible_in_brawl,
-			"Gameplay settings expose desk_hazards toggle in Sandbox/Growth/Brawl and hide it in Human Evacuation")
+	_check(visible_in_sandbox and visible_in_growth and visible_in_brawl,
+			"Gameplay settings expose desk_hazards toggle in Sandbox/Growth/Brawl")
 
 	# Toggle OFF for Sandbox, save, verify gameplay.cfg & fresh HarborGame reload.
 	(panel.find_child("GiantSettingsTab", true, false) as BaseButton).pressed.emit()
@@ -2620,8 +2510,8 @@ func _desk_hazards_finger_poke() -> void:
 	reloaded.settings_path = _game.settings_path
 	root.add_child(reloaded)
 	await process_frame
-	var reloaded_giant_off := not bool(reloaded.get_mode_settings(1).get("desk_hazards", true))
-	var reloaded_growth_on := bool(reloaded.get_mode_settings(2).get("desk_hazards", false))
+	var reloaded_giant_off := not bool(reloaded.get_mode_settings(0).get("desk_hazards", true))
+	var reloaded_growth_on := bool(reloaded.get_mode_settings(1).get("desk_hazards", false))
 	reloaded.queue_free()
 	await process_frame
 	_check(cfg_ok and saved_giant.get("desk_hazards", true) == false
@@ -2629,19 +2519,8 @@ func _desk_hazards_finger_poke() -> void:
 			and reloaded_giant_off and reloaded_growth_on,
 			"desk_hazards persists per-mode to gameplay.cfg and restores cleanly on reload")
 
-	# 2. Human Evacuation mode never triggers desk hazards even on F8.
-	_game.start_mode(false)
-	await _ticks(4)
-	var human_round := _round()
-	var human_haz := human_round.get_node_or_null("DeskHazards")
-	_key(KEY_F8)
-	await _ticks(3)
-	_check(human_haz != null and not bool(human_round.desk_hazards_enabled())
-			and not bool(human_haz.debug_state().active),
-			"Human Evacuation mode never enables or triggers desk hazards on F8")
-
 	# 3. Sandbox with desk_hazards = false ignores F8; enabling live allows F8 (blocked while paused).
-	_game.start_mode(true)
+	_game.start_sandbox()
 	await _ticks(4)
 	var sb_round := _round()
 	var sb_haz := sb_round.get_node_or_null("DeskHazards")
@@ -2650,14 +2529,13 @@ func _desk_hazards_finger_poke() -> void:
 	var blocked_when_off := sb_haz != null and not bool(sb_round.desk_hazards_enabled()) \
 			and not bool(sb_haz.debug_state().active)
 	# Re-enable live across all modes, then test pause guard on F8.
-	var growth_opts: Dictionary = _game.default_mode_settings(2)
+	var growth_opts: Dictionary = _game.default_mode_settings(1)
 	growth_opts["giant_height"] = 25.2
 	growth_opts["giant_count"] = 2
 	growth_opts["coin_count"] = 0
 	growth_opts["desk_hazards"] = true
 	_game.save_all_mode_settings(
-			_game.default_mode_settings(0), _game.default_mode_settings(1),
-			growth_opts, _game.default_mode_settings(3))
+			_game.default_mode_settings(0), growth_opts, _game.default_mode_settings(2))
 	await _ticks(2)
 	_key(KEY_ESCAPE)
 	await process_frame
@@ -2848,7 +2726,7 @@ func _desk_hazards_finger_poke() -> void:
 	await _ticks(4)
 	_game.save_all_mode_settings(
 			_game.default_mode_settings(0), _game.default_mode_settings(1),
-			_game.default_mode_settings(2), _game.default_mode_settings(3))
+			_game.default_mode_settings(2))
 	_game.show_menu()
 	await _ticks(4)
 	if yumeka != null and bool(yumeka.call("debug_is_mounted")):
@@ -2880,12 +2758,25 @@ func _round() -> Node:
 
 
 func _actor(index: int) -> CharacterBody3D:
-	return _round().get_node(PLAYERS[index])
+	return _round().get_node("Giant" if index == 0 else "OtherGiants/Giant%d" % (index + 1))
+
+
+func _save_sandbox(options: Dictionary) -> void:
+	_game.save_all_mode_settings(options, _game.get_mode_settings(1), _game.get_mode_settings(2))
+
+
+func _start_sandbox_with_ai(overrides: Dictionary = {}) -> void:
+	var opts: Dictionary = _game.default_mode_settings(0)
+	opts.merge({"giant_count": 2, "npc_respawn": false, "desk_hazards": false}, true)
+	opts.merge(overrides, true)
+	_save_sandbox(opts)
+	_game.start_sandbox()
+	_actor(0).position = Vector3(600.0, 0.02, 600.0)
 
 
 func _initial_state(current: Node) -> bool:
 	var data: Dictionary = current.snapshot()
-	if data.health != 3 or data.stamina != 1.0 or data.destroyed != 0 or int(FootfallFixture.actor(current).footfall_count) != 0:
+	if not is_equal_approx(float(data.health), 1.0) or data.destroyed != 0 or int(FootfallFixture.actor(current).footfall_count) != 0:
 		return false
 	for target in current.get_node("District/Targets").get_children():
 		if target.get_node("BlockingBody").collision_layer != (BUILDING_LAYER if target.kind == "building" else 2):

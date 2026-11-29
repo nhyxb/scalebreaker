@@ -407,7 +407,7 @@ impl HarborRound {
         attack: &mut HandAttack,
         dt: f32,
     ) {
-        if actor.health_fraction <= 0.0 || actor.grabbed || self.state.outcome != Outcome::Active {
+        if actor.health_fraction <= 0.0 || actor.grabbed {
             self.release_hand_target(attack, rival.as_deref_mut());
             attack.progress = 1.0;
             return;

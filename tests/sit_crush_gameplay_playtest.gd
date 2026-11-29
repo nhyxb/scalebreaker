@@ -72,19 +72,19 @@ func _actor(index: int) -> Dictionary:
 
 
 func _start_sandbox(overrides: Dictionary) -> void:
-	var options: Dictionary = _game.default_mode_settings(1)
+	var options: Dictionary = _game.default_mode_settings(0)
 	options.merge({"giant_count": 1, "npc_initial": 0, "npc_respawn": false}, true)
 	options.merge(overrides, true)
-	_game.save_mode_settings(_game.default_mode_settings(0), options, _game.default_mode_settings(2))
-	_game.start_mode(true)
+	_game.save_all_mode_settings(options, _game.default_mode_settings(1), _game.default_mode_settings(2))
+	_game.start_sandbox()
 	await _ticks(2)
 
 
 func _start_growth(overrides: Dictionary) -> void:
-	var options: Dictionary = _game.default_mode_settings(2)
+	var options: Dictionary = _game.default_mode_settings(1)
 	options.merge({"giant_count": 1, "npc_initial": 0, "npc_respawn": false}, true)
 	options.merge(overrides, true)
-	_game.save_mode_settings(_game.default_mode_settings(0), _game.default_mode_settings(1), options)
+	_game.save_all_mode_settings(_game.default_mode_settings(0), options, _game.default_mode_settings(2))
 	_game.start_growth()
 	await _ticks(2)
 

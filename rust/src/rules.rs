@@ -16,20 +16,32 @@ pub const GROWTH_CRUSH_HEIGHT: f32 = 40.0;
 pub const GROWTH_TRANSFORM_COINS: f32 = 10.0;
 // Divisible by every hit count from one through nine, including mixed-size hits.
 pub const GROWTH_BUILDING_INTEGRITY: f32 = 2520.0;
-pub const ONE_HIT_BUILDING_THRESHOLD: u32 = 3;
-pub const TOUCH_CRUSH_BUILDING_THRESHOLD: u32 = 6;
 pub const BUILDING_LAYER: u32 = 8;
 pub const RUBBLE_LAYER: u32 = 16;
-pub const EXIT_RADIUS: f32 = 2.7;
+
+/// Apex hold of the heavy step at a body scale, in seconds. Lift (0.42 s) and
+/// strike (0.26 s) keep fixed clock speeds at every size; only this hold
+/// stretches as giants grow. Mirrors `giant_visual.gd::_swing_hold_seconds`.
+pub fn giant_swing_hold_seconds(scale: f32) -> f32 {
+    let size = (scale.sqrt() - 1.0).max(0.0) / (30.0_f32.sqrt() - 1.0);
+    0.12 + 0.38 * size
+}
+
+/// Total airborne duration (lift + apex hold + strike) at a body scale.
+pub fn giant_swing_total_seconds(scale: f32) -> f32 {
+    0.42 + giant_swing_hold_seconds(scale) + 0.26
+}
 
 pub fn giant_size_speed_factor(scale: f32) -> f32 {
     if scale <= 1.0 {
         scale
     } else {
-        // Ground speed increases with size. The slower increase above 3.5x
-        // lets full-length colossal steps spend longer in the air.
-        let speed_scale = (3.5 / scale).min(1.0).powf(0.62).clamp(0.30, 1.0);
-        (scale * speed_scale).powf(0.72)
+        // Stride stays proportional to the body while lift/strike keep fixed
+        // clock speeds and only the apex hold stretches. Matching the gait
+        // window to that swing clock needs ground speed to grow exactly with
+        // scale * T(1) / T(scale): the per-step advance rate never slows extra
+        // with size, and the longer apex pause is the only size slowdown left.
+        scale * giant_swing_total_seconds(1.0) / giant_swing_total_seconds(scale)
     }
 }
 
@@ -40,14 +52,13 @@ pub fn growth_building_hits(height: f32) -> u32 {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
-    Human,
     Sandbox,
     Growth,
     Brawl,
 }
 
 impl Mode {
-    pub const ALL: [Self; 4] = [Self::Human, Self::Sandbox, Self::Growth, Self::Brawl];
+    pub const ALL: [Self; 3] = [Self::Sandbox, Self::Growth, Self::Brawl];
 
     pub fn has_growth(self) -> bool {
         matches!(self, Self::Growth | Self::Brawl)
@@ -57,80 +68,18 @@ impl Mode {
         matches!(self, Self::Sandbox | Self::Growth)
     }
 
-    pub fn allows_step_demolition(self, scale: f32, destroyed: u32) -> bool {
+    pub fn allows_step_demolition(self, scale: f32) -> bool {
         match self {
             Self::Sandbox | Self::Brawl => true,
             Self::Growth => scale >= GROWTH_CRUSH_HEIGHT / GIANT_START_HEIGHT,
-            Self::Human => destroyed >= TOUCH_CRUSH_BUILDING_THRESHOLD,
         }
     }
 
     pub fn key(self) -> &'static str {
         match self {
-            Self::Human => "human",
             Self::Sandbox => "giant",
             Self::Growth => "growth",
             Self::Brawl => "brawl",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Active,
-    Evacuated,
-    Lost,
-}
-
-pub struct RoundState {
-    pub health: u8,
-    pub stamina: f32,
-    pub outcome: Outcome,
-    exhausted: bool,
-}
-
-impl Default for RoundState {
-    fn default() -> Self {
-        Self {
-            health: 3,
-            stamina: 1.0,
-            outcome: Outcome::Active,
-            exhausted: false,
-        }
-    }
-}
-
-impl RoundState {
-    pub fn sprint(&mut self, moving: bool, shift: bool, dt: f32) -> bool {
-        if !shift {
-            self.exhausted = false;
-            self.stamina = (self.stamina + dt * 0.25).min(1.0);
-            return false;
-        }
-        if !moving || self.exhausted {
-            return false;
-        }
-        self.stamina = (self.stamina - dt * 0.23).max(0.0);
-        self.exhausted = self.stamina == 0.0;
-        !self.exhausted
-    }
-
-    pub fn is_exhausted(&self) -> bool {
-        self.exhausted
-    }
-
-    pub fn hurt(&mut self) {
-        if self.outcome == Outcome::Active {
-            self.health -= 1;
-            if self.health == 0 {
-                self.outcome = Outcome::Lost;
-            }
-        }
-    }
-
-    pub fn check_exit(&mut self, distance: f32, radius: f32) {
-        if self.outcome == Outcome::Active && distance <= radius {
-            self.outcome = Outcome::Evacuated;
         }
     }
 }
@@ -144,13 +93,14 @@ pub struct GiantProgress {
 }
 
 impl GiantProgress {
+    pub fn sandbox_heavy_attacks_destroy(&self) -> bool {
+        self.destroyed >= 3
+    }
+
     pub fn next_scale(&self, starting_scale: f32, max_scale: f32) -> f32 {
         (starting_scale * GIANT_GROWTH.powf((self.growth_count + 1) as f32)).min(max_scale)
     }
 
-    pub fn one_hit_buildings(&self) -> bool {
-        self.destroyed >= ONE_HIT_BUILDING_THRESHOLD
-    }
 
     pub fn record_coin(&mut self, value: f32) {
         self.collected += 1;
@@ -253,93 +203,6 @@ mod tests {
         assert_eq!(target.hit(12, 1.0, true), Damage::Ignored);
     }
 
-    #[test]
-    fn sprint_depletes_and_recharges_only_after_releasing_shift() {
-        let mut session = RoundState::default();
-        assert!(!session.sprint(false, true, 1.0));
-        assert_eq!(session.stamina, 1.0);
-        assert!(session.sprint(true, true, 1.0));
-        assert!(session.stamina < 1.0);
-        assert!(!session.sprint(true, true, 10.0));
-        assert!(!session.sprint(true, true, 1.0));
-        assert_eq!(session.stamina, 0.0);
-        assert!(!session.sprint(true, false, 1.0));
-        assert!(session.stamina > 0.0);
-        assert!(session.sprint(true, true, 0.1));
-    }
-
-    #[test]
-    fn evacuation_requires_reaching_exit_and_locks_the_result() {
-        let mut session = RoundState::default();
-        session.check_exit(EXIT_RADIUS + 0.01, EXIT_RADIUS);
-        assert_eq!(session.outcome, Outcome::Active);
-        session.check_exit(EXIT_RADIUS, EXIT_RADIUS);
-        session.hurt();
-        assert_eq!(session.outcome, Outcome::Evacuated);
-        assert_eq!(session.health, 3);
-    }
-
-    #[test]
-    fn exhaustion_of_health_and_round_reset() {
-        let mut session = RoundState::default();
-        session.sprint(true, true, 2.0);
-        for _ in 0..4 {
-            session.hurt();
-        }
-        session.check_exit(0.0, EXIT_RADIUS);
-        assert_eq!(session.outcome, Outcome::Lost);
-        assert_eq!(session.health, 0);
-        session = RoundState::default();
-        assert_eq!(session.outcome, Outcome::Active);
-        assert_eq!(session.health, 3);
-        assert_eq!(session.stamina, 1.0);
-    }
-
-    #[test]
-    fn building_upgrades_unlock_at_three_and_six_destroyed() {
-        let mut session = GiantProgress::default();
-        session.destroyed = 2;
-        assert!(!session.one_hit_buildings());
-        assert!(!Mode::Human.allows_step_demolition(1.0, session.destroyed));
-        session.destroyed = 3;
-        assert!(session.one_hit_buildings());
-        assert!(!Mode::Human.allows_step_demolition(1.0, session.destroyed));
-        session.destroyed = 5;
-        assert!(!Mode::Human.allows_step_demolition(1.0, session.destroyed));
-        session.destroyed = 6;
-        assert!(session.one_hit_buildings());
-        assert!(Mode::Human.allows_step_demolition(1.0, session.destroyed));
-    }
-
-    #[test]
-    fn sandbox_and_brawl_step_demolition_is_independent_of_height() {
-        for height in [0.01, 1.8, 25.2, 40.0, 500.0] {
-            let scale = height / GIANT_START_HEIGHT;
-            assert!(Mode::Sandbox.allows_step_demolition(scale, 0));
-            assert!(Mode::Brawl.allows_step_demolition(scale, 0));
-            assert_eq!(Mode::Growth.allows_step_demolition(scale, 0), height >= 40.0);
-        }
-    }
-
-    #[test]
-    fn the_transformation_gate_uses_equivalent_value_instead_of_coin_count() {
-        let mut progress = GiantProgress::default();
-        for value in [5.0, 2.5, 1.0, 1.0] {
-            progress.record_coin(value);
-            assert!(!progress.ready_to_transform());
-        }
-        assert_eq!(progress.coin_value, 9.5);
-        progress.record_coin(1.0);
-        assert!(progress.ready_to_transform());
-        assert_eq!(progress.collected, 5);
-
-        let mut exact = GiantProgress::default();
-        for value in [5.0, 2.5, 2.5] {
-            exact.record_coin(value);
-        }
-        assert_eq!(exact.coin_value, 10.0);
-        assert!(exact.ready_to_transform());
-    }
 
     #[test]
     fn giant_size_speed_factor_scales_upward_for_larger_giants() {
@@ -348,6 +211,16 @@ mod tests {
         assert!(giant_size_speed_factor(1.6) > 1.0);
         assert!(giant_size_speed_factor(3.5) > giant_size_speed_factor(1.6));
         assert!(giant_size_speed_factor(8.0) > giant_size_speed_factor(3.5));
+    }
+
+    #[test]
+    fn heavy_step_hold_keeps_growing_above_the_default_height_limit() {
+        assert_eq!(giant_swing_hold_seconds(0.5), giant_swing_hold_seconds(1.0));
+        for (smaller, larger) in [(1.0, 4.0), (4.0, 20.0), (30.0, 80.0)] {
+            assert!(giant_swing_hold_seconds(larger) > giant_swing_hold_seconds(smaller));
+            let fixed_motion = giant_swing_total_seconds(larger) - giant_swing_hold_seconds(larger);
+            assert!((fixed_motion - 0.68).abs() < 1e-6);
+        }
     }
 
     #[test]

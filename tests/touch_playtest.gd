@@ -53,7 +53,7 @@ func _run() -> void:
 	_game.notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
 	_check(not panel.visible and _game.get_screen() == "menu", "Back dismisses settings first")
 
-	await _test_human()
+	await _test_human_observer()
 	await _test_giant(false)
 	await _test_giant(true)
 	await _test_growth_ranking()
@@ -67,30 +67,24 @@ func _run() -> void:
 	quit(1 if _failures else 0)
 
 
-func _test_human() -> void:
-	_game.start_mode(false)
+func _test_human_observer() -> void:
+	_game.start_growth_human()
 	await _ticks(4)
 	var current := _round()
-	var human: CharacterBody3D = current.get_node("Human")
+	var human: CharacterBody3D = current.get_node("HumanObserver")
 	var orbit: Node3D = current.get_node("Orbit")
 	human.position = Vector3(0.0, 0.03, -34.0)
 	var start := human.position
 	var yaw := orbit.rotation.y
 	var move := Vector2(112, _controls.size.y - 104)
 	var look := Vector2(_controls.size.x * 0.67, _controls.size.y * 0.48)
-	var sprint := _button("_action_rect")
 	_finger(3, move, true)
 	_drag(3, move + Vector2(0, -60), Vector2(0, -60))
 	_finger(8, look, true)
 	_drag(8, look + Vector2(60, 0), Vector2(60, 0))
-	_finger(12, sprint, true)
 	await _ticks(40)
-	var low: float = current.snapshot().stamina
-	_check(start.distance_to(human.position) > 4.0 and absf(orbit.rotation.y - yaw) > 0.1
-		and low < 0.9, "three fingers move, aim and sprint concurrently")
-	_finger(12, sprint, false, true)
-	await _ticks(40)
-	_check(current.snapshot().stamina > low, "canceling the sprint finger restores stamina")
+	_check(start.distance_to(human.position) > 2.0 and absf(orbit.rotation.y - yaw) > 0.1,
+		"Two fingers independently move and aim the human observer")
 	_finger(3, move, false, true)
 	await _ticks(3)
 	var stopped := human.position
@@ -99,7 +93,6 @@ func _test_human() -> void:
 
 	_finger(3, move, true)
 	_drag(3, move + Vector2(0, -60), Vector2(0, -60))
-	_finger(12, sprint, true)
 	_game.notification(Node.NOTIFICATION_APPLICATION_PAUSED)
 	_game.notification(Node.NOTIFICATION_APPLICATION_RESUMED)
 	_check(_game.get_screen() == "paused" and paused and not _controls.visible, "backgrounding pauses until the player resumes")
@@ -120,7 +113,7 @@ func _test_giant(growth: bool) -> void:
 	if growth:
 		_game.start_growth()
 	else:
-		_game.start_mode(true)
+		_game.start_sandbox()
 	await _ticks(4)
 	var current := _round()
 	var camera := root.get_camera_3d()
@@ -153,7 +146,7 @@ func _test_giant(growth: bool) -> void:
 	var took_step: bool = int(current.growth_actors()[0].footfall_count) > before_count
 	var moved := giant.position.distance_to(initial_position) > 0.01
 	var looked: bool = absf(angle_difference(starting_yaw, current.get_node("Orbit").rotation.y)) > 0.02
-	_check(not _controls.get("_allow_sprint") and _controls.get("_action_id") == -1
+	_check(not _controls.get("_allow_climb") and _controls.get("_action_id") == -1
 			and not InputMap.has_action("stomp"), "The giant touch layout has no manual stomp")
 	if growth:
 		_check(moved and looked and not took_step,
@@ -166,9 +159,9 @@ func _test_giant(growth: bool) -> void:
 
 
 func _test_growth_ranking() -> void:
-	var growth: Dictionary = _game.default_mode_settings(2)
+	var growth: Dictionary = _game.default_mode_settings(1)
 	growth.merge({"giant_count": 32, "coin_count": 1, "npc_initial": 0, "npc_respawn": false}, true)
-	_game.save_mode_settings(_game.get_mode_settings(0), _game.get_mode_settings(1), growth)
+	_game.save_all_mode_settings(_game.get_mode_settings(0), growth, _game.get_mode_settings(2))
 	_game.start_growth()
 	await _ticks(3)
 	var coins_label: Label = _view.get("_growth_coins")
@@ -189,11 +182,8 @@ func _test_growth_ranking() -> void:
 	var view_rect: Rect2 = _controls.call("_view_rect")
 	var action_rect: Rect2 = _controls.call("_action_rect")
 	var chart_rect: Rect2 = _controls.call("_ranking_rect")
-	var compass: Control = _view.get("_evac_panel")
-	var chart_in_canvas := Rect2(_controls.get_global_transform_with_canvas() * chart_rect.position, chart_rect.size)
 	_check(not layer.visible and _controls.get("_player_rank") > 0
-			and not chart_rect.intersects(view_rect) and not chart_rect.intersects(action_rect)
-			and not chart_in_canvas.intersects(compass.get_global_rect()),
+			and not chart_rect.intersects(view_rect) and not chart_rect.intersects(action_rect),
 			"The mobile HUD shows the player's rank in a separate touch target")
 	_finger(11, chart, true)
 	_finger(11, chart, false, true)
@@ -245,7 +235,7 @@ func _test_growth_ranking() -> void:
 
 
 func _test_observation() -> void:
-	_game.save_mode_settings(_game.get_settings(false), _game.get_settings(true), _game.default_mode_settings(2))
+	_game.save_all_mode_settings(_game.get_mode_settings(0), _game.default_mode_settings(1), _game.get_mode_settings(2))
 	_game.start_growth_spectator()
 	await _ticks(3)
 	var camera := root.get_camera_3d()
@@ -271,15 +261,15 @@ func _test_observation() -> void:
 	_game.start_growth_human()
 	await _ticks(3)
 	_finger(3, look, true)
-	_check(_controls.get("_action_id") == 3 and not _controls.get("_allow_giant"),
-			"Human observation offers touch sprint and hides the giant controls")
+	_check(_controls.get("_look_id") == 3 and not _controls.get("_allow_giant"),
+			"Human observation uses the right side for looking and hides giant controls")
 	_finger(3, look, false)
 
 
 func _test_hand_buttons() -> void:
-	var growth: Dictionary = _game.default_mode_settings(2)
+	var growth: Dictionary = _game.default_mode_settings(1)
 	growth.merge({"giant_count": 1, "giant_height": 23.4, "npc_initial": 0, "npc_respawn": false}, true)
-	_game.save_mode_settings(_game.get_mode_settings(0), _game.get_mode_settings(1), growth)
+	_game.save_all_mode_settings(_game.get_mode_settings(0), growth, _game.get_mode_settings(2))
 	for index in 2:
 		_game.start_growth()
 		var current := _round()
@@ -302,9 +292,9 @@ func _test_hand_buttons() -> void:
 
 
 func _test_observer_defeat_feed() -> void:
-	var growth: Dictionary = _game.default_mode_settings(2)
+	var growth: Dictionary = _game.default_mode_settings(1)
 	growth.merge({"giant_count": 2, "giant_height": 23.4, "npc_initial": 0, "npc_respawn": false}, true)
-	_game.save_mode_settings(_game.get_mode_settings(0), _game.get_mode_settings(1), growth)
+	_game.save_all_mode_settings(_game.get_mode_settings(0), growth, _game.get_mode_settings(2))
 	for spectator in [true, false]:
 		if spectator:
 			_game.start_growth_spectator()

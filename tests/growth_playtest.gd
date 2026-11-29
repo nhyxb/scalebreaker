@@ -177,9 +177,9 @@ func _defaults_and_coins() -> void:
 		(panel.find_child(key, true, false) as SpinBox).value = fields[key]
 	(panel.find_child("NpcRespawn", true, false) as CheckButton).button_pressed = false
 	(panel.find_child("SaveSettings", true, false) as BaseButton).pressed.emit()
-	_check(not panel.visible and _game.get_mode_settings(2).coin_count == 4
-			and _game.get_settings(false).giant_count == 1 and _game.get_settings(true).npc_initial == 6
-			and _game.get_settings(false).giant_speed == 1.0 and _game.get_settings(true).giant_speed == 1.0,
+	_check(not panel.visible and _game.get_mode_settings(1).coin_count == 4
+			and _game.get_mode_settings(0).giant_count == 1 and _game.get_mode_settings(0).npc_initial == 6
+			and _game.get_mode_settings(0).giant_speed == 1.0 and _game.get_mode_settings(2).giant_speed == 2.0,
 			"Saving the growth profile preserves the existing profiles")
 	var saved := ConfigFile.new()
 	saved.load(_game.settings_path)
@@ -402,12 +402,12 @@ func _split_growth_rates() -> void:
 	var reloaded := (load("res://scenes/main.tscn") as PackedScene).instantiate()
 	reloaded.settings_path = legacy_path
 	root.add_child(reloaded)
-	var migrated: Dictionary = reloaded.get_mode_settings(2)
+	var migrated: Dictionary = reloaded.get_mode_settings(1)
 	_check(is_equal_approx(migrated.coin_growth_rate, 0.35)
 			and is_equal_approx(migrated.building_growth_rate, 0.35)
 			and not migrated.has("growth_rate"),
 			"A legacy growth_rate setting migrates cleanly into both coin and building growth rates")
-	reloaded.save_mode_settings(reloaded.get_mode_settings(0), reloaded.get_mode_settings(1), migrated)
+	reloaded.save_all_mode_settings(reloaded.get_mode_settings(0), migrated, reloaded.get_mode_settings(2))
 	var resaved := ConfigFile.new()
 	resaved.load(legacy_path)
 	var saved_migrated: Dictionary = resaved.get_value("settings", "growth", {})
@@ -963,10 +963,10 @@ func _avoidance_ai() -> void:
 
 
 func _start(overrides: Dictionary) -> void:
-	var options: Dictionary = _game.default_mode_settings(2)
+	var options: Dictionary = _game.default_mode_settings(1)
 	options.merge({"giant_count": 1, "npc_initial": 0, "npc_respawn": false}, true)
 	options.merge(overrides, true)
-	_game.save_mode_settings(_game.get_settings(false), _game.get_settings(true), options)
+	_game.save_all_mode_settings(_game.get_mode_settings(0), options, _game.get_mode_settings(2))
 	_game.start_growth()
 
 
@@ -1173,10 +1173,10 @@ func _giant_ai_vs_human() -> void:
 	giant.position = OPEN_STREET
 	await _ticks(2)
 	Input.action_press("move_forward")
-	Input.action_press("sprint")
+	_key_hold(KEY_SHIFT, true)
 	await _ticks(60)
 	Input.action_release("move_forward")
-	Input.action_release("sprint")
+	_key_hold(KEY_SHIFT, false)
 	var run := (giant.position - OPEN_STREET).slide(Vector3.UP).length()
 	_check(absf(run - walk) < walk * 0.05, "Humans have no sprint boost")
 	_game.show_menu()
@@ -1698,9 +1698,9 @@ func _human_stage_movement() -> void:
 	giant.rotation = Vector3.ZERO
 	await _ticks(4)
 	start = giant.position
-	_round().set_touch_motion(Vector2(0.0, 1.0), false)
+	_round().set_touch_motion(Vector2(0.0, 1.0))
 	await _ticks(60)
-	_round().set_touch_motion(Vector2.ZERO, false)
+	_round().set_touch_motion(Vector2.ZERO)
 	await _ticks(20)
 	var touch_back := giant.position - start
 	_check(touch_back.z > 2.2 and absf(angle_difference(0.0, giant.rotation.y)) < 0.2,
@@ -1824,9 +1824,9 @@ func _distant_silhouettes() -> void:
 		_check(not rival._silhouette_visible() and rival._active_skin_meshes()[0].material_overlay == null
 				and camera.far >= 2500.0, "Approaching restores the normal model and clipping plane")
 
-	var options: Dictionary = _game.get_mode_settings(2)
+	var options: Dictionary = _game.get_mode_settings(1)
 	options.height_bands = true
-	_game.save_mode_settings(_game.get_settings(false), _game.get_settings(true), options)
+	_game.save_all_mode_settings(_game.get_mode_settings(0), options, _game.get_mode_settings(2))
 	_game.start_growth_spectator()
 	var current := _round()
 	current.set_physics_process(false)
@@ -1926,12 +1926,12 @@ func _building_crush_height() -> void:
 			_check(blocker.collision_layer == 0 and building.has_node("RuinBody"),
 					"Just under forty meters two active sit-crushes still demolish the building")
 		else:
-			current.set_touch_motion(FootfallFixture.WALK, false)
+			current.set_touch_motion(FootfallFixture.WALK)
 			for frame in 90:
 				if giant.position.z > building.position.z + building.footprint.z * 0.5 + 2.0:
 					break
 				await physics_frame
-			current.set_touch_motion(Vector2.ZERO, false)
+			current.set_touch_motion(Vector2.ZERO)
 			_check(not landing.is_empty() and blocker.collision_layer == 0 and building.has_node("RuinBody")
 					and state.can_crush_buildings and state.building_hits == 1
 					and (giant.collision_mask & 8) == 0 and (giant.collision_mask & 16) == 0
@@ -1941,7 +1941,6 @@ func _building_crush_height() -> void:
 
 
 func _apex_hover_scales_with_size() -> void:
-	var hover_fracs := {}
 	var hover_secs := {}
 	var walk_speeds := {}
 	for height: float in [3.0, 25.2, 88.2]:
@@ -1954,14 +1953,16 @@ func _apex_hover_scales_with_size() -> void:
 		for frame in 75:
 			await physics_frame
 			var tel: Dictionary = giant.get_turn_telemetry()
-			hover_fracs[height] = maxf(hover_fracs.get(height, 0.0), float(tel.get("swing_hover_frac", 0.0)))
 			hover_secs[height] = maxf(hover_secs.get(height, 0.0), float(tel.get("swing_hover_secs", 0.0)))
 		Input.action_release("move_forward")
 		walk_speeds[height] = (giant.position - begin).slide(Vector3.UP).length() / (75.0 / 60.0)
 		_game.show_menu()
-	_check(hover_fracs[3.0] < hover_fracs[25.2] and hover_fracs[25.2] < hover_fracs[88.2]
-			and hover_secs[3.0] < hover_secs[25.2] and hover_secs[25.2] < hover_secs[88.2],
-			"Larger giant height holds visibly longer at apex foot lift before slamming down")
+	# The three-phase heavy step keeps lift/strike at fixed clock speeds; only the
+	# apex hold stretches with body size. The hold curve starts at 25.2 m and grows
+	# from there, so sub-base sizes stay at the minimum pause.
+	_check(is_equal_approx(hover_secs[3.0], hover_secs[25.2])
+			and hover_secs[25.2] < hover_secs[88.2],
+			"Apex hold stays at the base pause under 25.2 m and only stretches above it")
 	_check(walk_speeds[88.2] > walk_speeds[25.2] and walk_speeds[25.2] > walk_speeds[3.0],
 			"Larger giant height increases forward walk speed instead of dragging slower")
 
@@ -1969,6 +1970,7 @@ func _apex_hover_scales_with_size() -> void:
 func _full_stride_scales_with_size() -> void:
 	var previous_hover := 0.0
 	var reference := Vector2.ZERO
+	var lift_strike_reference := Vector2.ZERO
 	for height: float in [100.0, 200.0, 500.0]:
 		_start({"giant_height": height, "giant_max_height": height, "giant_count": 1,
 				"giant_speed": 1.0, "coin_count": 0, "desk_hazards": false})
@@ -1977,7 +1979,7 @@ func _full_stride_scales_with_size() -> void:
 		giant.call("_set_skin", &"Snow Fox")
 		giant.position = Vector3(0.0, 0.02, 450.0)
 		await _ticks(10)
-		round.set_touch_motion(Vector2(0, -1), false)
+		round.set_touch_motion(Vector2(0, -1))
 
 		var swing_lift: Array[float] = []
 		var step_count := 0
@@ -1991,6 +1993,7 @@ func _full_stride_scales_with_size() -> void:
 		var max_landing_error := 0.0
 		var max_eta_error := 0.0
 		var predictions := 0
+		var measured_phases := Vector2.ZERO
 		for frame in range(1, 1921):
 			await physics_frame
 			var actor := FootfallFixture.actor(round)
@@ -2002,8 +2005,15 @@ func _full_stride_scales_with_size() -> void:
 					var peak: float = swing_lift.max()
 					var stride: float = gait.left_last_step_len if actor.last_footfall_left else gait.right_last_step_len
 					total += Vector2(peak, stride) / height
-					for lift in swing_lift:
-						hover_frames += int(lift >= peak * 0.999)
+					var first_apex := -1
+					var last_apex := -1
+					for i in swing_lift.size():
+						if swing_lift[i] >= peak * 0.999:
+							if first_apex < 0:
+								first_apex = i
+							last_apex = i
+					hover_frames += last_apex - first_apex + 1
+					measured_phases += Vector2(first_apex, swing_lift.size() - 1 - last_apex) / 60.0
 					measured_steps += 1
 					if locked_center != Vector3.INF:
 						predictions += 1
@@ -2025,15 +2035,22 @@ func _full_stride_scales_with_size() -> void:
 				if preview.locked and locked_center == Vector3.INF:
 					locked_center = preview.center
 					expected_landing_frame = float(frame) + float(preview.eta) * 60.0
-		round.set_touch_motion(Vector2.ZERO, false)
+		round.set_touch_motion(Vector2.ZERO)
 		var proportions := total / maxf(measured_steps, 1.0)
 		var hover := float(hover_frames) / maxf(measured_steps, 1.0) / 60.0
 		if reference == Vector2.ZERO:
 			reference = proportions
+		# Measure the animated heel by physics frames so preset constants alone
+		# cannot hide a size-dependent change to the real gait clock.
+		var lift_strike := measured_phases / maxf(measured_steps, 1.0)
+		if lift_strike_reference == Vector2.ZERO:
+			lift_strike_reference = lift_strike
 		_check(measured_steps == 3 and proportions.x > 0.19 and proportions.y > 0.48
-				and proportions.distance_to(reference) < 0.02 and hover > previous_hover + 0.10,
-				"At %.0f m the full step stays proportional and the apex lasts longer (heel %.1f%%, stride %.1f%%, %.2f s)"
-				% [height, proportions.x * 100.0, proportions.y * 100.0, hover])
+				and proportions.distance_to(reference) < 0.02 and hover > previous_hover + 0.04
+				and absf(lift_strike.x - 0.42) < 0.055 and absf(lift_strike.y - 0.26) < 0.055
+				and lift_strike.distance_to(lift_strike_reference) < 0.04,
+				"At %.0f m the full step stays proportional, lift/strike clocks stay fixed, and the apex lasts longer (heel %.1f%%, stride %.1f%%, lift %.2f s, hold %.2f s, strike %.2f s)"
+				% [height, proportions.x * 100.0, proportions.y * 100.0, lift_strike.x, hover, lift_strike.y])
 		_check(predictions == 3 and max_slip < 0.05 and max_landing_error < 0.05 and max_eta_error < 2.0,
 				"At %.0f m the support locks and the predicted landing matches the real heavy step" % height)
 		previous_hover = hover
@@ -2095,7 +2112,7 @@ func _manual_camera_toggle() -> void:
 			"Third person keeps the map-scaled far plane and a zoom-scaled near plane")
 	_game.show_menu()
 
-	_game.start_mode(true)
+	_game.start_sandbox()
 	await _ticks(3)
 	_round().set_camera_view(0)
 	await _ticks(2)
@@ -2276,7 +2293,7 @@ func _first_person_view_limits() -> void:
 	saved = config.load(_game.settings_path) == OK
 	growth = config.get_value("settings", "growth", {})
 	_check(saved and growth.get("first_person_steer", false) == false
-			and not _game.get_mode_settings(2).first_person_steer,
+			and not _game.get_mode_settings(1).first_person_steer,
 			"Turning steering off saves it and applies to the live session")
 	_game.resume()
 	await _ticks(2)
@@ -2291,10 +2308,10 @@ func _head_bone_point(giant: CharacterBody3D) -> Vector3:
 
 
 func _observation_roles() -> void:
-	var options: Dictionary = _game.default_mode_settings(2)
+	var options: Dictionary = _game.default_mode_settings(1)
 	options.merge({"giant_count": 2, "npc_initial": 0, "npc_respawn": false,
 			"coin_count": 3, "coin_interval": 60.0}, true)
-	_game.save_mode_settings(_game.get_settings(false), _game.get_settings(true), options)
+	_game.save_all_mode_settings(_game.get_mode_settings(0), options, _game.get_mode_settings(2))
 	var ui := _game.get_node("Interface")
 	(ui.find_child("GrowthSpectator", true, false) as BaseButton).pressed.emit()
 	await _ticks(4)
@@ -2304,7 +2321,7 @@ func _observation_roles() -> void:
 	var giant_start := giant.position
 	var camera_start := camera.position
 	var ranking: Array[Dictionary] = round.growth_leaderboard()
-	_check(camera.get_parent() == round.get_node("Orbit") and not round.has_node("Human")
+	_check(camera.get_parent() == round.get_node("Orbit") and not round.has_node("HumanObserver")
 			and ranking.size() == 2 and not ranking[0].is_player and not ranking[1].is_player
 			and round.get_node("Coins").get_child_count() > 0,
 			"The spectator sees an all-AI growth round with its configured giants and coins")
@@ -2324,38 +2341,32 @@ func _observation_roles() -> void:
 	var former_round := round.get_instance_id()
 	_game.restart()
 	await _ticks(3)
-	_check(_round().get_instance_id() != former_round and not _round().has_node("Human")
+	_check(_round().get_instance_id() != former_round and not _round().has_node("HumanObserver")
 			and root.get_camera_3d().get_parent() == _round().get_node("Orbit"),
 			"Restarting keeps the spectator role")
 
 	_game.show_menu()
 	options.merge({"giant_count": 1, "giant_height": 25.2}, true)
-	_game.save_mode_settings(_game.get_settings(false), _game.get_settings(true), options)
+	_game.save_all_mode_settings(_game.get_mode_settings(0), options, _game.get_mode_settings(2))
 	(ui.find_child("GrowthHuman", true, false) as BaseButton).pressed.emit()
 	await _ticks(4)
 	round = _round()
-	var human: CharacterBody3D = round.get_node("Human")
+	var human: CharacterBody3D = round.get_node("HumanObserver")
 	human.position = OPEN_STREET
 	_giant().position = OPEN_STREET + Vector3.BACK * 16.0
 	Input.action_press("move_forward")
-	Input.action_press("sprint")
-	await _ticks(15)
+	await _ticks(20)
 	Input.action_release("move_forward")
-	Input.action_release("sprint")
-	_check(human.position.distance_to(OPEN_STREET) > 1.0 and human.collision_layer == 0
-			and round.snapshot().stamina == 1.0 and round.snapshot().ai_target_id != human.get_instance_id(),
-			"A human observer moves and sprints without becoming a target or losing stamina")
-	var evacuation: Marker3D = round.get_node("District/Evacuation")
-	human.global_position = evacuation.global_position + Vector3.UP * 0.03
-	await _ticks(4)
 	var state: Dictionary = round.snapshot()
-	_check(_game.get_screen() == "playing" and state.health == 3 and not state.has("exit_distance")
-			and not round.has_node("Effects/EvacuationBeacon") and not ui.get("_human_hud").visible
-			and not ui.get("_giant_hud").visible,
-			"Human observation has no evacuation objective, beacon or combat HUD")
+	_check(human.position.distance_to(OPEN_STREET) > 1.0 and human.collision_layer == 0
+			and state.ai_target_id != human.get_instance_id(),
+			"A human observer walks without becoming a combat target")
+	_check(_game.get_screen() == "playing" and not state.has("exit_distance")
+			and not state.has("stamina") and not ui.get("_giant_hud").visible,
+			"Human observation keeps the street camera and hides the combat HUD")
 	_game.restart()
 	await _ticks(3)
-	_check(_round().has_node("Human") and not _round().snapshot().has("exit_distance"),
+	_check(_round().has_node("HumanObserver") and not _round().snapshot().has("exit_distance"),
 			"Restarting keeps the human observation role")
 
 
@@ -2370,7 +2381,7 @@ func _building_refresh() -> void:
 	Engine.time_scale = 8.0
 	await _ticks(465)
 	Engine.time_scale = 1.0
-	_check(historic.has_node("RuinBody") and not _game.get_mode_settings(2).building_respawn,
+	_check(historic.has_node("RuinBody") and not _game.get_mode_settings(1).building_respawn,
 			"Ruins remain after 60 seconds with the default setting")
 	_game.show_menu()
 
@@ -2450,7 +2461,7 @@ func _defeat_feed_history() -> void:
 	ui.announce_growth_defeats(messages)
 	_game.restart()
 	_check(_defeat_messages().is_empty(), "Restart discards messages from the previous round")
-	_game.start_mode(true)
+	_game.start_sandbox()
 	_check(not feed.visible, "The defeat feed belongs to growth rounds")
 
 

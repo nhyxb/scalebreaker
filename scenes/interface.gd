@@ -16,10 +16,10 @@ const EVAC_GREEN := Color("#2ec995")
 const CRANE_AMBER := Color("#eba930")
 const BEDROOM_BLUE := Color("#8fcbd4")
 const HOT_WHITE := Color("#fffaf0")
-const MODE_NAMES := ["人类撤离", "巨人沙盒", "成长模式", "大乱斗"]
+const MODE_NAMES := ["巨人沙盒", "成长模式", "大乱斗"]
 const GROWTH_ROLE_NAMES := ["成长模式", "旁观者模式", "人类模式"]
-const GROWTH_MODE := 2
-const BRAWL_MODE := 3
+const GROWTH_MODE := 1
+const BRAWL_MODE := 2
 const DEFEAT_ACTIONS := {
 	"step": "落脚击倒",
 	"punch": "挥拳击倒",
@@ -39,7 +39,7 @@ const FONT_SANS := ["Source Han Sans CN", "Noto Sans CJK SC", "Microsoft YaHei",
 const FONT_MONO := ["Source Code Pro", "JetBrainsMono Nerd Font Mono", "Source Han Sans CN", "Noto Sans Mono CJK SC", "DejaVu Sans Mono"]
 
 enum MenuPage { MAIN, HARBOR, BEDROOM, GROWTH }
-enum PlayerRole { EVACUEE, GIANT, SPECTATOR, HUMAN_OBSERVER }
+enum PlayerRole { GIANT, SPECTATOR, HUMAN_OBSERVER }
 
 @onready var _game: Node = get_parent()
 
@@ -89,7 +89,6 @@ var _growth_play: TacticalButton
 var _harbor_keys: Control
 
 # HUD references.
-var _human_hud: Control
 var _giant_hud: Control
 var _demo_hud: Control
 var _growth_hud: Control
@@ -110,14 +109,7 @@ var _touch_ranking_layer: Control
 var _touch_ranking_scroll: ScrollContainer
 var _touch_ranking_player: Label
 var _giant_hp_ratio := 1.0
-var _health_meter: HealthMeter
-var _stamina_gauge: StaminaGauge
-var _evac_compass: EvacCompass
 var _coin_radar: CoinRadar
-var _evac_dist_num: Label
-var _evac_dist_unit: Label
-var _evac_sub: Label
-var _evac_panel: ChamferBox
 var _count_num: Label
 var _count_total: Label
 var _count_status: Label
@@ -190,9 +182,8 @@ var _saved_audio_settings: Dictionary = {}
 # Dynamic HUD state.
 var _screen := "menu"
 var _is_giant := false
-var _player := PlayerRole.EVACUEE
+var _player := PlayerRole.GIANT
 var _mode := 0
-var _last_health := 3
 var _last_destroyed := 0
 var _last_player_destroyed := 0
 var _last_can_crush := false
@@ -263,21 +254,16 @@ func _process(delta: float) -> void:
 		if playing:
 			_damage_flash = maxf(0.0, _damage_flash - dt * 2.2)
 		var low_hp := 0.0
-		if _hud.visible and ((_player == PlayerRole.EVACUEE and _last_health == 1) or (_is_giant and _has_growth_hud(_mode) and _giant_hp_ratio < 0.25)):
+		if _hud.visible and ((_is_giant and _has_growth_hud(_mode) and _giant_hp_ratio < 0.25)):
 			low_hp = 0.24 + 0.14 * (0.5 + 0.5 * sin(_ui_time * 5.2))
 		_vignette_mat.set_shader_parameter("hit_flash", _damage_flash)
 		_vignette_mat.set_shader_parameter("danger_pulse", low_hp)
 
 	# Advance HUD visual widget animations (frozen during pause for accuracy).
 	if _hud.visible and not get_tree().paused:
-		if _player == PlayerRole.EVACUEE:
-			_health_meter.tick(dt)
-			_stamina_gauge.tick(dt)
-			_evac_compass.tick(dt)
-		elif _is_giant:
+		if _is_giant:
 			_building_matrix.tick(dt)
 			if _has_growth_hud(_mode):
-				_evac_compass.tick(dt)
 				_coin_radar.tick(dt)
 
 
@@ -329,8 +315,7 @@ func _has_growth_hud(mode: int) -> bool:
 func show_screen(screen: String, mode: int, current_round: Node, player: PlayerRole) -> void:
 	var prev_screen := _screen
 	var giant := player == PlayerRole.GIANT
-	var evacuation := player == PlayerRole.EVACUEE
-	var observing := not giant and not evacuation
+	var observing := not giant
 	_screen = screen
 	_mode = mode
 	_is_giant = giant
@@ -339,7 +324,7 @@ func show_screen(screen: String, mode: int, current_round: Node, player: PlayerR
 	_skin_panel.hide()
 	if _touch_enabled:
 		_touch_ranking_layer.hide()
-		_touch.present(screen, mode, current_round, evacuation or player == PlayerRole.HUMAN_OBSERVER, giant)
+		_touch.present(screen, mode, current_round, false, giant)
 		_touch_ranking_player.visible = giant
 		_frame_times.clear()
 		_perf_elapsed = 0.0
@@ -347,11 +332,9 @@ func show_screen(screen: String, mode: int, current_round: Node, player: PlayerR
 
 	_menu.visible = screen == "menu"
 	_hud.visible = screen != "menu"
-	_modal.visible = screen in ["paused", "evacuated", "lost"]
+	_modal.visible = screen == "paused"
 	_pause_settings_button.visible = screen == "paused"
 
-	_human_hud.visible = evacuation
-	_evac_panel.visible = evacuation
 	_giant_hud.visible = giant
 	_growth_hud.visible = giant and _has_growth_hud(mode)
 	var defeat_round_id := current_round.get_instance_id() if current_round != null and _has_growth_hud(mode) else 0
@@ -368,7 +351,7 @@ func show_screen(screen: String, mode: int, current_round: Node, player: PlayerR
 		_ranking_box.visible = _ranking_round != null
 	if _ranking_round != null:
 		_refresh_growth_ranking()
-	_demo_hud.visible = mode == 1
+	_demo_hud.visible = mode == 0
 	_action_status.set_phase("", 0.0)
 	_modal_stat.visible = not observing
 	if observing:
@@ -380,7 +363,6 @@ func show_screen(screen: String, mode: int, current_round: Node, player: PlayerR
 	match screen:
 		"menu":
 			_damage_flash = 0.0
-			_last_health = 3
 			_last_destroyed = 0
 			_last_player_destroyed = 0
 			_last_can_crush = false
@@ -396,51 +378,24 @@ func show_screen(screen: String, mode: int, current_round: Node, player: PlayerR
 				_damage_flash = 0.0
 			if prev_screen == "menu":
 				_damage_flash = 0.0
-				_last_health = 3
 				_last_destroyed = 0
 				_last_player_destroyed = 0
 				_last_can_crush = false
-				_health_meter.reset(3)
-				_stamina_gauge.reset(1.0)
 				_building_matrix.reset(0)
 		"paused":
 			if prev_screen == "playing":
 				_play_ui(&"ui_pause")
-			var accent := CRANE_AMBER if giant else EVAC_GREEN
+			var accent := CRANE_AMBER
 			_modal_stripe.set_colors(accent, CHARCOAL)
 			_modal_kicker.text = GROWTH_ROLE_NAMES[player - PlayerRole.GIANT] if mode == GROWTH_MODE else MODE_NAMES[mode]
 			_modal_kicker.add_theme_color_override("font_color", accent)
 			_modal_title.text = "已暂停"
 			_modal_text.text = "当前进度已冻结，随时可继续或重新开始。"
-			_modal_stat.text = ("已摧毁建筑  %02d / %d" % [_last_destroyed, _total_buildings]) if giant else ("剩余生命  %d / 3" % _last_health)
+			_modal_stat.text = "已摧毁建筑  %02d / %d" % [_last_destroyed, _total_buildings]
 			_resume_button.set_accent(accent)
 			_primary_modal.set_accent(accent)
 			_resume_button.show()
 			_resume_button.grab_focus()
-			_animate_modal_in()
-		"evacuated":
-			_play_ui(&"evac_victory")
-			_modal_stripe.set_colors(EVAC_GREEN, CHARCOAL)
-			_modal_kicker.text = "人类撤离"
-			_modal_kicker.add_theme_color_override("font_color", EVAC_GREEN)
-			_modal_title.text = "撤离成功"
-			_modal_text.text = "已突破封锁线并抵达港区东南撤离点。"
-			_modal_stat.text = "剩余生命  %d / 3" % _last_health
-			_primary_modal.set_accent(EVAC_GREEN)
-			_resume_button.hide()
-			_primary_modal.grab_focus()
-			_animate_modal_in()
-		"lost":
-			_play_ui(&"evac_lost")
-			_modal_stripe.set_colors(SIGNAL_RED, CHARCOAL)
-			_modal_kicker.text = "人类撤离"
-			_modal_kicker.add_theme_color_override("font_color", SIGNAL_RED)
-			_modal_title.text = "撤离失败"
-			_modal_text.text = "未能避开巨人落脚，生命已耗尽。"
-			_modal_stat.text = "剩余生命  0 / 3"
-			_primary_modal.set_accent(SIGNAL_RED)
-			_resume_button.hide()
-			_primary_modal.grab_focus()
 			_animate_modal_in()
 	var audio := _audio()
 	if audio != null:
@@ -448,21 +403,6 @@ func show_screen(screen: String, mode: int, current_round: Node, player: PlayerR
 
 
 func update_hud(state: Dictionary) -> void:
-	if _player == PlayerRole.SPECTATOR or _player == PlayerRole.HUMAN_OBSERVER:
-		return
-	var health: int = state.health
-	if health < _last_health:
-		_damage_flash = 0.92
-		_health_meter.set_health(health, true)
-	elif health > _last_health:
-		_damage_flash = 0.0
-		_health_meter.reset(health)
-	else:
-		_health_meter.set_health(health, false)
-	_last_health = health
-
-	_stamina_gauge.set_stamina(float(state.stamina))
-
 	var destroyed: int = state.destroyed
 	var total: int = maxi(int(state.get("total_buildings", 12)), 1)
 	_total_buildings = total
@@ -542,19 +482,6 @@ func update_hud(state: Dictionary) -> void:
 			_touch.sit_ready = sit_ready
 			_touch.queue_redraw()
 
-	if state.has("exit_distance"):
-		var dist: float = float(state.exit_distance)
-		var angle: float = float(state.exit_angle)
-		_evac_compass.set_target(angle, dist)
-		_evac_dist_num.text = "%02d" % roundi(dist)
-		if dist <= 15.0:
-			_evac_sub.text = "即将抵达撤离圈"
-			_evac_sub.add_theme_color_override("font_color", EVAC_GREEN)
-			_evac_dist_num.add_theme_color_override("font_color", EVAC_GREEN)
-		else:
-			_evac_sub.text = "港区撤离点"
-			_evac_sub.add_theme_color_override("font_color", WARM_GRAY)
-			_evac_dist_num.add_theme_color_override("font_color", PAPER)
 
 
 func announce_growth_defeats(messages: Array[Dictionary]) -> void:
@@ -711,21 +638,6 @@ func _update_growth_hud(state: Dictionary) -> void:
 		_growth_coins.text = "金币 %s / %s · 满额变身 %s 米" % [
 			String.num(float(state.coin_value), 1).trim_suffix(".0"), String.num(float(state.coin_transform_target), 0),
 			String.num(float(state.transform_height), 0)]
-	_evac_panel.visible = state.has("coin_distance")
-	if _evac_panel.visible:
-		var distance: float = float(state.coin_distance)
-		_evac_compass.set_target(float(state.coin_angle), distance)
-		_evac_sub.text = "最近金币"
-		if distance < 1.0:
-			_evac_dist_num.text = "%.2f" % (distance * 100.0)
-			_evac_dist_unit.text = "厘米"
-		elif distance < 100.0:
-			_evac_dist_num.text = "%.1f" % distance
-			_evac_dist_unit.text = "米"
-		else:
-			_evac_dist_num.text = "%.0f" % distance
-			_evac_dist_unit.text = "米"
-		_evac_dist_num.add_theme_color_override("font_color", CRANE_AMBER)
 	# Fuzzy coin radar: growth human stage only. The snapshot carries a ~40°
 	# sector toward the best-value coin — never an exact bearing readout.
 	if state.has("coin_radar"):
@@ -878,7 +790,7 @@ func _build_menu() -> void:
 	_front_choices = _column(12)
 	column.add_child(_front_choices)
 	_harbor_entry = _add_mode_entry(
-		_front_choices, &"HarborEntry", "", "港区模式", "人类撤离、巨人沙盒、成长模式、大乱斗",
+		_front_choices, &"HarborEntry", "", "港区模式", "巨人沙盒、成长模式、大乱斗",
 		SIGNAL_RED, _show_menu_page.bind(MenuPage.HARBOR)
 	)
 	_bedroom_entry = _add_mode_entry(
@@ -890,21 +802,16 @@ func _build_menu() -> void:
 	column.add_child(_harbor_choices)
 	_harbor_choices.hide()
 	_primary_mode = _add_mode_entry(
-		_harbor_choices, &"HumanMode", "01", "人类撤离",
-		"躲避巨人，抵达东南撤离点" if _touch_enabled else "避开巨人追击与踩踏，穿越街道抵达东南撤离点",
-		EVAC_GREEN, func(): _game.call("start_mode", false)
-	)
-	_add_mode_entry(
-		_harbor_choices, &"SandboxMode", "02", "巨人沙盒",
+		_harbor_choices, &"SandboxMode", "01", "巨人沙盒",
 		"踩踏拆楼，在港区自由探索" if _touch_enabled else "踏平摩天港区、货运码头与石化油库，在废墟间自由漫游",
-		CRANE_AMBER, func(): _game.call("start_mode", true)
+		CRANE_AMBER, func(): _game.call("start_sandbox")
 	)
 	_growth_entry = _add_mode_entry(
-		_harbor_choices, &"GrowthMode", "03", "成长模式", "人类成长、旁观者与人类观察",
+		_harbor_choices, &"GrowthMode", "02", "成长模式", "人类成长、旁观者与人类观察",
 		CRANE_AMBER, _show_menu_page.bind(MenuPage.GROWTH)
 	)
 	_add_mode_entry(
-		_harbor_choices, &"BrawlMode", "04", "大乱斗", "巨人对战，击倒对手增加身高",
+		_harbor_choices, &"BrawlMode", "03", "大乱斗", "巨人对战，击倒对手增加身高",
 		CRANE_AMBER, func(): _game.call("start_brawl")
 	)
 	for entry: Control in _harbor_choices.get_children():
@@ -1137,95 +1044,6 @@ func _build_hud() -> void:
 	_full_bleed.append(_vignette)
 
 	# --- HUMAN MODE: Top-Left Vitality & Stamina ---
-	var human_box := ChamferBox.new()
-	human_box.fill_color = Color(CHARCOAL, 0.80)
-	human_box.accent_color = EVAC_GREEN
-	human_box.accent_width = 3.5
-	human_box.chamfer = 10.0
-	human_box.set_padding(16, 11, 18, 13)
-	_hud.add_child(human_box)
-	human_box.offset_left = 28
-	human_box.offset_top = 24
-	human_box.custom_minimum_size = Vector2(236, 0)
-	_human_hud = human_box
-
-	var h_col := _column(9)
-	human_box.add_child(h_col)
-
-	h_col.add_child(_label("人类撤离", 13, EVAC_GREEN, _font_bold))
-
-	var hp_row := HBoxContainer.new()
-	hp_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	hp_row.add_theme_constant_override("separation", 10)
-	h_col.add_child(hp_row)
-	var hp_lbl := _label("生命", 13, WARM_GRAY, _font_medium)
-	hp_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	hp_row.add_child(hp_lbl)
-	_health_meter = HealthMeter.new()
-	_health_meter.custom_minimum_size = Vector2(148, 17)
-	_health_meter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hp_row.add_child(_health_meter)
-
-	var stam_row := HBoxContainer.new()
-	stam_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	stam_row.add_theme_constant_override("separation", 10)
-	h_col.add_child(stam_row)
-	var st_lbl := _label("体力", 13, WARM_GRAY, _font_medium)
-	st_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	stam_row.add_child(st_lbl)
-	_stamina_gauge = StaminaGauge.new()
-	_stamina_gauge.custom_minimum_size = Vector2(148, 12)
-	_stamina_gauge.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_stamina_gauge.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	stam_row.add_child(_stamina_gauge)
-
-	# --- HUMAN MODE: Top-Right Maritime Evacuation Compass ---
-	_evac_panel = ChamferBox.new()
-	_evac_panel.fill_color = Color(CHARCOAL, 0.80)
-	_evac_panel.accent_color = EVAC_GREEN
-	_evac_panel.accent_width = 3.0
-	_evac_panel.accent_right = true
-	_evac_panel.chamfer = 10.0
-	_evac_panel.set_padding(14, 9, 16, 9)
-	_hud.add_child(_evac_panel)
-	_evac_panel.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
-	_evac_panel.offset_top = 24
-	_evac_panel.offset_right = -28
-	_evac_panel.offset_left = -236
-
-	# --- GROWTH HUMAN STAGE: fuzzy coin radar arc at top centre ---
-	_coin_radar = CoinRadar.new()
-	_coin_radar.custom_minimum_size = Vector2(280, 96)
-	_hud.add_child(_coin_radar)
-	_coin_radar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
-	_coin_radar.offset_top = 6
-	_coin_radar.visible = false
-
-	var evac_row := HBoxContainer.new()
-	evac_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	evac_row.add_theme_constant_override("separation", 13)
-	_evac_panel.add_child(evac_row)
-
-	_evac_compass = EvacCompass.new()
-	_evac_compass.custom_minimum_size = Vector2(50, 50)
-	evac_row.add_child(_evac_compass)
-
-	var evac_info := _column(1)
-	evac_info.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	evac_row.add_child(evac_info)
-	_evac_sub = _label("港区撤离点", 12, WARM_GRAY, _font_medium)
-	evac_info.add_child(_evac_sub)
-
-	var dist_row := HBoxContainer.new()
-	dist_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	dist_row.add_theme_constant_override("separation", 4)
-	evac_info.add_child(dist_row)
-	_evac_dist_num = _label("00", 28, PAPER, _font_mono_bold)
-	dist_row.add_child(_evac_dist_num)
-	_evac_dist_unit = _label("米", 14, EVAC_GREEN, _font_bold)
-	_evac_dist_unit.size_flags_vertical = Control.SIZE_SHRINK_END
-	dist_row.add_child(_evac_dist_unit)
-
 	# --- GIANT MODE: Top-Left Demolition Counter and Action Status ---
 	var giant_stack := _column(10)
 	_hud.add_child(giant_stack)
@@ -1270,6 +1088,14 @@ func _build_hud() -> void:
 	demo_box.set_padding(16, 10, 18, 12)
 	giant_stack.add_child(demo_box)
 	_demo_hud = demo_box
+
+	# --- GROWTH HUMAN STAGE: fuzzy coin radar arc at top centre ---
+	_coin_radar = CoinRadar.new()
+	_coin_radar.custom_minimum_size = Vector2(280, 96)
+	_hud.add_child(_coin_radar)
+	_coin_radar.set_anchors_and_offsets_preset(Control.PRESET_CENTER_TOP)
+	_coin_radar.offset_top = 6
+	_coin_radar.visible = false
 
 	var d_col := _column(6)
 	demo_box.add_child(d_col)
@@ -1806,7 +1632,7 @@ func _build_settings() -> void:
 	var choices := ButtonGroup.new()
 	for mode in MODE_NAMES.size():
 		var tab := Button.new()
-		tab.name = ["HumanSettingsTab", "GiantSettingsTab", "GrowthSettingsTab", "BrawlSettingsTab"][mode]
+		tab.name = ["GiantSettingsTab", "GrowthSettingsTab", "BrawlSettingsTab"][mode]
 		tab.text = MODE_NAMES[mode]
 		tab.custom_minimum_size.y = 52 if _touch_enabled else 39
 		tab.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
@@ -1814,7 +1640,7 @@ func _build_settings() -> void:
 		tab.toggle_mode = true
 		tab.button_group = choices
 		tab.add_theme_font_override("font", _font_bold)
-		var accent := EVAC_GREEN if mode == 0 else CRANE_AMBER
+		var accent := CRANE_AMBER
 		tab.add_theme_stylebox_override("normal", _settings_style(IRON, SLATE))
 		tab.add_theme_stylebox_override("hover", _settings_style(SLATE, WARM_GRAY))
 		tab.add_theme_stylebox_override("pressed", _settings_style(accent.darkened(0.78), accent))
@@ -2531,8 +2357,8 @@ func _save_settings() -> void:
 	_display_draft = _capture_display_fields()
 	for index in _settings_drafts.size():
 		_settings_drafts[index].merge(_display_draft, true)
-	if _game.call("save_all_settings", _settings_drafts[0], _settings_drafts[1],
-			_settings_drafts[GROWTH_MODE], _settings_drafts[BRAWL_MODE], _capture_audio_fields()):
+	if _game.call("save_all_settings", _settings_drafts[0], _settings_drafts[GROWTH_MODE],
+			_settings_drafts[BRAWL_MODE], _capture_audio_fields()):
 		_play_ui(&"ui_click")
 		dismiss_settings(false)
 		return
@@ -3056,237 +2882,6 @@ class TacticalButton extends BaseButton:
 
 
 ## Three chamfered vitality blocks with impact shake & low-health danger pulse.
-class HealthMeter extends Control:
-	var _health := 3
-	var _flash_slot := -1
-	var _flash_t := 0.0
-	var _shake_t := 0.0
-	var _pulse_t := 0.0
-
-	func _init() -> void:
-		mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-	func reset(hp: int) -> void:
-		_health = clampi(hp, 0, 3)
-		_flash_slot = -1
-		_flash_t = 0.0
-		_shake_t = 0.0
-		queue_redraw()
-
-	func set_health(hp: int, hurt: bool) -> void:
-		hp = clampi(hp, 0, 3)
-		if hurt and hp < _health:
-			_flash_slot = hp
-			_flash_t = 1.0
-			_shake_t = 1.0
-		if hp != _health:
-			_health = hp
-			queue_redraw()
-
-	func tick(dt: float) -> void:
-		var dirty := false
-		if _flash_t > 0.0:
-			_flash_t = maxf(0.0, _flash_t - dt * 2.8)
-			dirty = true
-		if _shake_t > 0.0:
-			_shake_t = maxf(0.0, _shake_t - dt * 5.0)
-			dirty = true
-		if _health == 1:
-			_pulse_t += dt * 5.5
-			dirty = true
-		if dirty:
-			queue_redraw()
-
-	func _draw() -> void:
-		var w := size.x
-		var h := size.y
-		var gap := 6.0
-		var skew := 5.0
-		var slot_w := (w - gap * 2.0 - skew) / 3.0
-		var shake_x := sin(_shake_t * 36.0) * _shake_t * 3.5
-
-		for i in 3:
-			var x := i * (slot_w + gap) + shake_x
-			var quad := PackedVector2Array([
-				Vector2(x + skew, 1.0),
-				Vector2(x + skew + slot_w, 1.0),
-				Vector2(x + slot_w, h - 1.0),
-				Vector2(x, h - 1.0),
-			])
-			if i < _health:
-				var col := Color("#efeae0")
-				if _health == 1:
-					var p := 0.5 + 0.5 * sin(_pulse_t)
-					col = Color("#e44d2e").lerp(Color("#ff9b82"), p * 0.55)
-				elif _health == 2:
-					col = Color("#eba930")
-				draw_colored_polygon(quad, col)
-				# Subtle specular top edge
-				draw_line(quad[0] + Vector2(1, 1), quad[1] + Vector2(-1, 1), Color(1, 1, 1, 0.35), 1.0)
-			else:
-				var empty_col := Color("#252b31", 0.78)
-				if i == _flash_slot and _flash_t > 0.0:
-					empty_col = empty_col.lerp(Color("#e44d2e"), _flash_t)
-				draw_colored_polygon(quad, empty_col)
-				var outline := PackedVector2Array(quad)
-				outline.append(quad[0])
-				draw_polyline(outline, Color(1, 1, 1, 0.14), 1.0, true)
-
-
-## Segmented tactical stamina gauge with delayed white burn trail & low-stamina tint.
-class StaminaGauge extends Control:
-	var _value := 1.0
-	var _trail := 1.0
-	var _full_shine := 0.0
-	var _was_full := true
-	var _low_t := 0.0
-
-	func _init() -> void:
-		mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-	func reset(val: float) -> void:
-		_value = clampf(val, 0.0, 1.0)
-		_trail = _value
-		_full_shine = 0.0
-		_was_full = _value >= 0.999
-		queue_redraw()
-
-	func set_stamina(val: float) -> void:
-		val = clampf(val, 0.0, 1.0)
-		if val >= 0.999 and not _was_full:
-			_full_shine = 1.0
-		_was_full = val >= 0.999
-		if absf(val - _value) > 0.0005:
-			_value = val
-			if _value > _trail:
-				_trail = _value
-			queue_redraw()
-
-	func tick(dt: float) -> void:
-		var dirty := false
-		if _trail > _value:
-			_trail = maxf(_value, _trail - dt * 0.65)
-			dirty = true
-		if _full_shine > 0.0:
-			_full_shine = maxf(0.0, _full_shine - dt * 2.4)
-			dirty = true
-		if _value < 0.25:
-			_low_t += dt * 7.0
-			dirty = true
-		if dirty:
-			queue_redraw()
-
-	func _draw() -> void:
-		var w := size.x
-		var h := size.y
-		var skew := 4.0
-
-		# Dark etched trough
-		var bg := PackedVector2Array([
-			Vector2(skew, 0), Vector2(w, 0), Vector2(w - skew, h), Vector2(0, h)
-		])
-		draw_colored_polygon(bg, Color("#1d2228", 0.92))
-
-		# White burn trail
-		if _trail > _value + 0.004:
-			var tw := (w - skew) * _trail
-			var trail_poly := PackedVector2Array([
-				Vector2(skew, 1.0),
-				Vector2(skew + tw, 1.0),
-				Vector2(tw, h - 1.0),
-				Vector2(0, h - 1.0),
-			])
-			draw_colored_polygon(trail_poly, Color("#fffaf0", 0.55))
-
-		# Active fill
-		if _value > 0.002:
-			var fw := (w - skew) * _value
-			var fill_poly := PackedVector2Array([
-				Vector2(skew, 1.0),
-				Vector2(skew + fw, 1.0),
-				Vector2(fw, h - 1.0),
-				Vector2(0, h - 1.0),
-			])
-			var fill_col := Color("#2ec995")
-			if _value < 0.25:
-				var blink := 0.5 + 0.5 * sin(_low_t)
-				fill_col = Color("#e44d2e").lerp(Color("#eba930"), blink * 0.65)
-			elif _full_shine > 0.0:
-				fill_col = fill_col.lerp(Color("#fffaf0"), _full_shine * 0.5)
-			draw_colored_polygon(fill_poly, fill_col)
-
-		# Subtle quarter tick cutouts
-		for seg: float in [0.25, 0.50, 0.75]:
-			var sx: float = (w - skew) * seg
-			draw_line(Vector2(skew + sx, 0), Vector2(sx, h), Color("#111316", 0.85), 1.6)
-
-
-## Custom vector maritime compass pointing smoothly toward the evacuation beacon.
-class EvacCompass extends Control:
-	var _angle := 0.0
-	var _display_angle := 0.0
-	var _distance := 99.0
-	var _initialized := false
-	var _pulse := 0.0
-
-	func _init() -> void:
-		mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-	func set_target(angle: float, distance: float) -> void:
-		_angle = angle
-		_distance = distance
-		if not _initialized:
-			_display_angle = angle
-			_initialized = true
-			queue_redraw()
-
-	func tick(dt: float) -> void:
-		var prev := _display_angle
-		_display_angle = lerp_angle(_display_angle, _angle, minf(dt * 12.0, 1.0))
-		_pulse += dt * 3.4
-		if absf(angle_difference(prev, _display_angle)) > 0.001 or _distance <= 20.0:
-			queue_redraw()
-
-	func _draw() -> void:
-		var center := size * 0.5
-		var radius := minf(size.x, size.y) * 0.46
-		var accent := Color("#2ec995")
-
-		# Dial background
-		draw_circle(center, radius, Color("#171b20", 0.92))
-		draw_arc(center, radius, 0.0, TAU, 40, Color(accent, 0.32), 1.4, true)
-
-		# Subtle 12-tick compass bezel
-		for i in 12:
-			var a: float = float(i) * TAU / 12.0
-			var dir := Vector2(sin(a), -cos(a))
-			var inner := radius - (4.5 if i % 3 == 0 else 2.5)
-			var col := Color("#efeae0", 0.35 if i % 3 == 0 else 0.16)
-			draw_line(center + dir * inner, center + dir * (radius - 0.5), col, 1.2, true)
-
-		# Active heading highlight arc around target bearing
-		var bearing := _display_angle - PI * 0.5
-		var glow_a := 0.85
-		if _distance <= 15.0:
-			glow_a = 0.65 + 0.35 * (0.5 + 0.5 * sin(_pulse * 2.0))
-		draw_arc(center, radius, bearing - 0.42, bearing + 0.42, 16, Color(accent, glow_a), 2.4, true)
-
-		# Crisp directional needle (pointing up at angle=0)
-		var fwd := Vector2(sin(_display_angle), -cos(_display_angle))
-		var side := Vector2(fwd.y, -fwd.x)
-		var tip := center + fwd * (radius - 5.5)
-		var wing_l := center - fwd * 4.5 + side * 6.5
-		var wing_r := center - fwd * 4.5 - side * 6.5
-		var notch := center - fwd * 1.0
-		draw_colored_polygon(PackedVector2Array([tip, wing_l, notch, wing_r]), accent)
-		draw_circle(center, 2.2, Color("#111316"))
-
-
-## Fuzzy growth-mode coin radar: a minimal top-centre arc that points at the
-## best-value coin with a ~40° wide sector and nothing else — no needle, no
-## coordinates, no metre count. The sector colour carries the highest coin
-## tier in that direction and the pulse cadence encodes far/mid/near district
-## distance; the whole widget fades out once a coin is close enough to see.
 class CoinRadar extends Control:
 	var _angle := 0.0
 	var _display_angle := 0.0

@@ -18,7 +18,6 @@ giant_scene = ExtResource("Giant")
 
 [node name="District" parent="." instance=ExtResource("District")]
 
-[node name="Human" parent="." instance=ExtResource("Human")]
 
 [node name="Giant" parent="." instance=ExtResource("Giant")]
 

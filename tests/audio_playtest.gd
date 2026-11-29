@@ -170,21 +170,19 @@ func _check_ui_and_human_sfx(game: Node, audio: Node) -> void:
 	(ui.find_child("HarborEntry", true, false) as BaseButton).pressed.emit()
 	_check(int(audio.call("count_played", &"ui_click")) >= 1, "menu navigation plays ui_click")
 
-	game.call("start_mode", false)
+	game.call("start_growth_human")
 	await _ticks(4)
 	var current := game.get_node("MapSlot/Round")
-	var human: CharacterBody3D = current.get_node("Human")
+	var human: CharacterBody3D = current.get_node("HumanObserver")
 	human.position = Vector3(0.0, 0.02, -34.0)
 	audio.call("reset_telemetry")
 
-	# Walk/sprint triggers human footsteps
+	# Walking triggers human footsteps
 	Input.action_press("move_forward")
-	Input.action_press("sprint")
 	await _ticks(50)
 	Input.action_release("move_forward")
-	Input.action_release("sprint")
 	_check(int(audio.call("count_played", &"human_step")) >= 1,
-			"sprinting human plays synced human_step footsteps")
+			"The human observer plays synchronized walking footsteps")
 
 	# Pause & resume play UI sounds
 	game.call("pause")
@@ -194,20 +192,13 @@ func _check_ui_and_human_sfx(game: Node, audio: Node) -> void:
 	await process_frame
 	_check(int(audio.call("count_played", &"ui_resume")) >= 1, "resuming plays ui_resume")
 
-	# Reaching exit plays evac_victory
-	var exit_pos: Vector3 = current.get_node("District/Evacuation").global_position
-	human.global_position = Vector3(exit_pos.x, 0.05, exit_pos.z)
-	await _ticks(4)
-	await process_frame
-	_check(game.get_screen() == "evacuated" and int(audio.call("count_played", &"evac_victory")) >= 1,
-			"successful evacuation plays evac_victory")
 
 
 func _check_giant_and_destruction_sfx(game: Node, audio: Node) -> void:
-	var opts: Dictionary = game.call("default_mode_settings", 1)
+	var opts: Dictionary = game.call("default_mode_settings", 0)
 	opts.merge({"giant_count": 1, "npc_initial": 0, "npc_respawn": false}, true)
-	game.call("save_settings", game.call("get_settings", false), opts)
-	game.call("start_mode", true)
+	game.call("save_all_mode_settings", opts, game.call("get_mode_settings", 1), game.call("get_mode_settings", 2))
+	game.call("start_sandbox")
 	await _ticks(4)
 	var current := game.get_node("MapSlot/Round")
 	var giant: CharacterBody3D = current.get_node("Giant")
@@ -240,7 +231,7 @@ func _check_giant_and_destruction_sfx(game: Node, audio: Node) -> void:
 	for shake in [{"shake_strength": 0.0, "own_camera_shake": true},
 			{"shake_strength": 1.0, "own_camera_shake": false}]:
 		opts.merge(shake, true)
-		game.call("save_settings", game.call("get_settings", false), opts)
+		game.call("save_all_mode_settings", opts, game.call("get_mode_settings", 1), game.call("get_mode_settings", 2))
 		giant.position = Vector3(0.0, 0.02, 86.0)
 		FootfallFixture.face(current, giant, 0.0)
 		await _ticks(6)
@@ -250,16 +241,16 @@ func _check_giant_and_destruction_sfx(game: Node, audio: Node) -> void:
 				and int(audio.call("count_played", &"camera_shake")) == 0,
 				"Disabled screen shake leaves the low-frequency footfall audible")
 	opts.merge({"own_camera_shake": true}, true)
-	game.call("save_settings", game.call("get_settings", false), opts)
+	game.call("save_all_mode_settings", opts, game.call("get_mode_settings", 1), game.call("get_mode_settings", 2))
 
 
 func _check_growth_sfx(game: Node, audio: Node) -> void:
-	var growth: Dictionary = game.call("default_mode_settings", 2)
+	var growth: Dictionary = game.call("default_mode_settings", 1)
 	growth.merge({
 		"giant_count": 2, "giant_height": 2.8, "attack_height": 3.0,
 		"coin_count": 40, "coin_growth_rate": 0.25, "random_start": false,
 	}, true)
-	game.call("save_mode_settings", game.call("get_settings", false), game.call("get_settings", true), growth)
+	game.call("save_all_mode_settings", game.call("get_mode_settings", 0), growth, game.call("get_mode_settings", 2))
 	game.call("start_growth")
 	await _ticks(6)
 	var current := game.get_node("MapSlot/Round")

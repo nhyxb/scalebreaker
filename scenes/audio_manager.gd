@@ -39,7 +39,6 @@ const STREAM_PATHS := {
 	],
 	&"human_hurt": ["res://assets/audio/human_hurt.wav"],
 	&"human_defeat": ["res://assets/audio/human_defeat.wav"],
-	&"stamina_empty": ["res://assets/audio/stamina_empty.wav"],
 	&"bedroom_step": [
 		"res://assets/audio/bedroom_step_1.wav",
 		"res://assets/audio/bedroom_step_2.wav",
@@ -64,8 +63,6 @@ const STREAM_PATHS := {
 	&"ui_error": ["res://assets/audio/ui_error.wav"],
 	&"ui_pause": ["res://assets/audio/ui_pause.wav"],
 	&"ui_resume": ["res://assets/audio/ui_resume.wav"],
-	&"evac_victory": ["res://assets/audio/evac_victory.wav"],
-	&"evac_lost": ["res://assets/audio/evac_lost.wav"],
 }
 
 const AMBIENCE_PATHS := {

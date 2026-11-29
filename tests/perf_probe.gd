@@ -33,15 +33,15 @@ func _run() -> void:
 	root.add_child(_game)
 	await process_frame
 	for count in COUNTS:
-		var growth: Dictionary = _game.default_mode_settings(2)
+		var growth: Dictionary = _game.default_mode_settings(1)
 		growth.giant_count = count
 		growth.npc_initial = 0
 		growth.npc_respawn = false
-		var sandbox: Dictionary = _game.default_mode_settings(1)
+		var sandbox: Dictionary = _game.default_mode_settings(0)
 		sandbox.giant_count = count
 		sandbox.npc_initial = 0
 		sandbox.npc_respawn = false
-		var mixed: Dictionary = _game.default_mode_settings(2)
+		var mixed: Dictionary = _game.default_mode_settings(1)
 		mixed.giant_count = count
 		mixed.npc_initial = 0
 		mixed.npc_respawn = false
@@ -50,7 +50,7 @@ func _run() -> void:
 		mixed.giant_max_height = 200.0
 		mixed.height_bands = false
 		mixed.coin_count = 60
-		var contact: Dictionary = _game.default_mode_settings(2)
+		var contact: Dictionary = _game.default_mode_settings(1)
 		contact.giant_count = count
 		contact.npc_initial = 0
 		contact.npc_respawn = false
@@ -60,21 +60,21 @@ func _run() -> void:
 		contact.height_bands = false
 		contact.coin_count = 0
 		contact.rival_ignore_ratio = 1.1
-		var brawl: Dictionary = _game.default_mode_settings(3)
+		var brawl: Dictionary = _game.default_mode_settings(2)
 		brawl.giant_count = count
 		brawl.npc_initial = 0
 		brawl.npc_respawn = false
 		brawl.start_min_height = 10.0
 		brawl.start_max_height = 100.0
-		_game.save_all_mode_settings(_game.default_mode_settings(0), sandbox, growth, brawl)
+		_game.save_all_mode_settings(_game.default_mode_settings(0), growth, brawl)
 		await _measure("brawl-mixed-%d" % count, _game.start_brawl)
-		_game.save_all_mode_settings(_game.default_mode_settings(0), sandbox, mixed, brawl)
+		_game.save_all_mode_settings(_game.default_mode_settings(0), mixed, brawl)
 		await _measure("growth-mixed-%d" % count, _game.start_growth)
-		_game.save_all_mode_settings(_game.default_mode_settings(0), sandbox, contact, brawl)
+		_game.save_all_mode_settings(_game.default_mode_settings(0), contact, brawl)
 		await _measure("growth-contact-%d" % count, _game.start_growth)
-		_game.save_all_mode_settings(_game.default_mode_settings(0), sandbox, growth, brawl)
+		_game.save_all_mode_settings(_game.default_mode_settings(0), growth, brawl)
 		await _measure("growth-human-%d" % count, _game.start_growth)
-		await _measure("sandbox-giant-%d" % count, _game.start_mode.bind(true))
+		await _measure("sandbox-giant-%d" % count, _game.start_sandbox)
 	_game.show_menu()
 	DirAccess.remove_absolute(_game.settings_path)
 	quit(0)

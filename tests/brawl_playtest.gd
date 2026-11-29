@@ -1,6 +1,6 @@
 extends SceneTree
 
-const BRAWL := 3
+const BRAWL := 2
 const OPEN_STREET := Vector3(0.0, 0.01, -34.0)
 const FootfallFixture = preload("res://tests/footfall_fixture.gd")
 const GIANT_HEIGHT := 25.2
@@ -85,7 +85,7 @@ func _check_settings() -> void:
 			and saved.start_max_height == 1.25
 			and saved.respawn_max_height == 332.25 and saved.coin_height == 451.75
 			and is_equal_approx(saved.coin_reward_rate, 1.265)
-			and not _game.get_mode_settings(2).random_start and _game.get_mode_settings(2).coin_count == 200,
+			and not _game.get_mode_settings(1).random_start and _game.get_mode_settings(1).coin_count == 200,
 			"The random range and respawn settings persist independently of Growth")
 	_game.start_brawl()
 	var actors: Array[Dictionary] = _round().growth_actors()
@@ -507,8 +507,7 @@ func _check_giants_pass() -> void:
 func _save(overrides: Dictionary) -> void:
 	var brawl: Dictionary = _game.default_mode_settings(BRAWL)
 	brawl.merge(overrides, true)
-	_game.save_all_mode_settings(_game.get_mode_settings(0), _game.get_mode_settings(1),
-			_game.get_mode_settings(2), brawl)
+	_game.save_all_mode_settings(_game.get_mode_settings(0), _game.get_mode_settings(1), brawl)
 
 
 func _round() -> Node:

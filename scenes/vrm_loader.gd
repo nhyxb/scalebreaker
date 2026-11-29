@@ -17,6 +17,13 @@ class Avatar:
 	var bones: Dictionary[String, StringName] = {}
 	var first_person: Dictionary[StringName, String] = {}
 	var legacy := false
+	## Blink morph binds as {node: StringName, index: int, weight: 0..1}.
+	var blink: Array[Dictionary] = []
+	var blink_binary := false
+	## "bone", "expression" (VRM 0.x BlendShape), or "" when the file declares nothing.
+	var look_at_type := ""
+	## Range maps as Vector2(input max deg, output deg): inner, outer, down, up. Empty = spec default.
+	var look_ranges: Array[Vector2] = []
 	var error := ""
 
 
@@ -79,6 +86,7 @@ static func decode(bytes: PackedByteArray) -> Avatar:
 		avatar.display_name = str(meta.get("title" if legacy else "name", "")).strip_edges()
 		avatar.legacy = legacy
 		avatar.first_person = _visibility(vrm, state.get_nodes(), legacy)
+		_read_face(avatar, vrm, state.get_nodes(), legacy)
 	model.free()
 	return avatar
 
@@ -174,6 +182,66 @@ static func _visibility(vrm: Dictionary, nodes: Array[GLTFNode], legacy: bool) -
 			if node_index >= 0 and node_index < nodes.size() and nodes[node_index].mesh >= 0:
 				result[StringName(nodes[node_index].resource_name)] = str(annotation.get("type", "auto")).to_lower()
 	return result
+
+
+## Blink expression and eye look-at limits. VRM 1.0 keeps them in `expressions.preset.blink`
+## and `lookAt`; VRM 0.x in `blendShapeMaster` (weights 0..100, binds by mesh) and `firstPerson`.
+static func _read_face(avatar: Avatar, vrm: Dictionary, nodes: Array[GLTFNode], legacy: bool) -> void:
+	var binds: Array = []
+	var weight_scale := 1.0
+	var by_mesh := legacy
+	if legacy:
+		weight_scale = 0.01
+		var groups := _list(_object(vrm.get("blendShapeMaster")).get("blendShapeGroups"))
+		for key in ["presetName", "name"]:
+			for entry in groups:
+				var group := _object(entry)
+				if str(group.get(key, "")).to_lower() == "blink":
+					binds = _list(group.get("binds"))
+					avatar.blink_binary = group.get("isBinary", false) == true
+					break
+			if not binds.is_empty():
+				break
+	else:
+		var blink := _object(_object(_object(vrm.get("expressions")).get("preset")).get("blink"))
+		binds = _list(blink.get("morphTargetBinds"))
+		avatar.blink_binary = blink.get("isBinary", false) == true
+	for entry in binds:
+		var bind := _object(entry)
+		var index := _node_index(bind.get("index"))
+		var raw_weight: Variant = bind.get("weight", 100.0 if legacy else 1.0)
+		var weight := clampf(float(raw_weight) * weight_scale, 0.0, 1.0) \
+				if raw_weight is float or raw_weight is int else 0.0
+		if index < 0 or weight <= 0.0:
+			continue
+		var target := _node_index(bind.get("mesh" if by_mesh else "node"))
+		for node_index in nodes.size():
+			var node := nodes[node_index]
+			if (by_mesh and node.mesh == target and target >= 0) or (not by_mesh and node_index == target and node.mesh >= 0):
+				avatar.blink.append({"node": StringName(node.resource_name), "index": index, "weight": weight})
+
+	var keys := ["Inner", "Outer", "Down", "Up"]
+	if legacy:
+		var first_person := _object(vrm.get("firstPerson"))
+		var type := str(first_person.get("lookAtTypeName", "")).to_lower()
+		avatar.look_at_type = "expression" if type == "blendshape" else type
+		for key: String in keys:
+			var range_map := _object(first_person.get(("lookAtHorizontal" if key in ["Inner", "Outer"] else "lookAtVertical") + key))
+			avatar.look_ranges.append(_range(range_map, "xRange", "yRange"))
+	else:
+		var look_at := _object(vrm.get("lookAt"))
+		avatar.look_at_type = str(look_at.get("type", "")).to_lower()
+		for key: String in keys:
+			var range_map := _object(look_at.get(("rangeMapHorizontal" if key in ["Inner", "Outer"] else "rangeMapVertical") + key))
+			avatar.look_ranges.append(_range(range_map, "inputMaxValue", "outputScale"))
+
+
+static func _range(range_map: Dictionary, input_key: String, output_key: String) -> Vector2:
+	var input: Variant = range_map.get(input_key, 90.0)
+	var output: Variant = range_map.get(output_key, 10.0)
+	if not (input is float or input is int) or not (output is float or output is int):
+		return Vector2(90.0, 10.0)
+	return Vector2(clampf(float(input), 1.0, 180.0), clampf(float(output), 0.0, 90.0))
 
 
 static func _node_index(value: Variant) -> int:

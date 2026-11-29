@@ -53,9 +53,8 @@ func _run() -> void:
 	root.add_child(_game)
 	await process_frame
 	_game.save_all_mode_settings(_game.default_mode_settings(0),
-			_game.default_mode_settings(1), _game.default_mode_settings(2),
-			_game.default_mode_settings(3))
-	_game.start_mode(true)
+			_game.default_mode_settings(1), _game.default_mode_settings(2))
+	_game.start_sandbox()
 	_round = _game.get_node("MapSlot/Round")
 	_district = _round.get_node("District")
 	_camera = _round.get_node("Orbit/Arm/Camera")

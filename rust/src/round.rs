@@ -265,11 +265,6 @@ struct BodySize {
 }
 
 impl BodySize {
-    const STANDARD_HUMAN: Self = Self {
-        height: HUMAN_HEIGHT,
-        radius: HUMAN_RADIUS,
-    };
-
     fn from_capsule(collision: &Gd<CollisionShape3D>) -> Self {
         let capsule = collision.get_shape().unwrap().cast::<CapsuleShape3D>();
         let scale = collision.get_global_transform().basis.get_scale().abs();
@@ -745,36 +740,20 @@ impl Giant {
         }
         let delta = std::mem::take(&mut self.visual_dt);
         self.visual_wait = stride.max(1) - 1;
-        let contact = if self.human {
-            // The growth-mode human shares the giant's movement rules, so it needs the
-            // same backward/blocked hints to play a reversed stride while backing up.
-            self.body.call(
-                "show_motion",
-                &[
-                    speed.to_variant(),
-                    (-1.0_f32).to_variant(),
-                    delta.to_variant(),
-                    turn_target.to_variant(),
-                    allow_standing_turn.to_variant(),
-                    backward.to_variant(),
-                    blocked.to_variant(),
-                ],
-            )
-        } else {
-            self.body.call(
-                "show_motion",
-                &[
-                    speed.to_variant(),
-                    (-1.0_f32).to_variant(),
-                    delta.to_variant(),
-                    turn_target.to_variant(),
-                    allow_standing_turn.to_variant(),
-                    backward.to_variant(),
-                    blocked.to_variant(),
-                ],
-            )
-        };
+        let contact = self.body.call(
+            "show_motion",
+            &[
+                speed.to_variant(),
+                (-1.0_f32).to_variant(),
+                delta.to_variant(),
+                turn_target.to_variant(),
+                allow_standing_turn.to_variant(),
+                backward.to_variant(),
+                blocked.to_variant(),
+            ],
+        );
         if self.human {
+            self.footfall = None;
             return if contact.try_to::<bool>().unwrap_or(false) {
                 AnimateStep::HumanFootfall
             } else {
@@ -860,7 +839,6 @@ impl Giant {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PlayerRole {
-    Evacuee,
     Giant,
     Spectator,
     HumanObserver,
@@ -873,7 +851,7 @@ pub struct HarborRound {
     pub mode: Mode,
     pub player: PlayerRole,
     pub settings: GameSettings,
-    human: Option<Gd<CharacterBody3D>>,
+    human_observer: Option<Gd<CharacterBody3D>>,
     giants: Vec<Giant>,
     giant_names: Vec<GString>,
     #[export]
@@ -885,7 +863,6 @@ pub struct HarborRound {
     pub bedroom_far: f32,
     regular_camera_far: f32,
     effects: Option<Gd<Node3D>>,
-    state: RoundState,
     targets: Vec<Target>,
     target_grid: TargetGrid,
     total_buildings: usize,
@@ -899,8 +876,6 @@ pub struct HarborRound {
     civilians: Vec<Civilian>,
     npc_spawn_in: f32,
     npc_limit: usize,
-    exit: Vector3,
-    exit_radius: f32,
     yaw: f32,
     pitch: f32,
     first_person: bool,
@@ -913,7 +888,6 @@ pub struct HarborRound {
     /// User yaw parked while the foot-follow view drives the camera.
     foot_view_yaw: Option<f32>,
     touch_axes: Vector2,
-    touch_sprint: bool,
     touch_stand: bool,
     touch_sit: bool,
     touch_hand: Option<HandMove>,
@@ -931,7 +905,6 @@ pub struct HarborRound {
     path_requests: Vec<Option<PathRequest>>,
     path_cursor: usize,
     path_serial: u64,
-    evacuee_position: Option<Vector3>,
     frame_observer: Vector3,
     giant_strikes: Vec<GiantStrike>,
     growth_defeats: VecDeque<GrowthDefeat>,
@@ -957,10 +930,10 @@ impl INode3D for HarborRound {
     fn init(base: Base<Node3D>) -> Self {
         Self {
             base,
-            mode: Mode::Human,
-            player: PlayerRole::Evacuee,
+            mode: Mode::Sandbox,
+            player: PlayerRole::Giant,
             settings: GameSettings::default(),
-            human: None,
+            human_observer: None,
             giants: Vec::new(),
             giant_names: Vec::new(),
             giant_scene: None,
@@ -971,7 +944,6 @@ impl INode3D for HarborRound {
             bedroom_far: 50000.0,
             regular_camera_far: 0.0,
             effects: None,
-            state: RoundState::default(),
             targets: Vec::new(),
             target_grid: TargetGrid::default(),
             total_buildings: 0,
@@ -984,8 +956,6 @@ impl INode3D for HarborRound {
             civilians: Vec::new(),
             npc_spawn_in: 0.0,
             npc_limit: 10,
-            exit: Vector3::ZERO,
-            exit_radius: EXIT_RADIUS,
             yaw: 0.0,
             pitch: -0.2,
             first_person: false,
@@ -995,7 +965,6 @@ impl INode3D for HarborRound {
             camera_zoom_target: 1.0,
             foot_view_yaw: None,
             touch_axes: Vector2::ZERO,
-            touch_sprint: false,
             touch_stand: false,
             touch_sit: false,
             touch_hand: None,
@@ -1013,7 +982,6 @@ impl INode3D for HarborRound {
             path_requests: Vec::new(),
             path_cursor: 0,
             path_serial: 0,
-            evacuee_position: None,
             frame_observer: Vector3::ZERO,
             giant_strikes: Vec::new(),
             growth_defeats: VecDeque::new(),
@@ -1029,25 +997,12 @@ impl INode3D for HarborRound {
     fn ready(&mut self) {
         self.growth_rules = self.mode.has_growth().then_some(self.settings.growth);
         let mut giant = self.base().get_node_as::<CharacterBody3D>("Giant");
-        let mut human = self.base().get_node_as::<CharacterBody3D>("Human");
-        if matches!(self.player, PlayerRole::Giant | PlayerRole::Spectator) {
-            // The unused scene actor starts at the central crossing until it is freed.
-            human.set_collision_layer(0);
-            human.queue_free();
-        } else {
-            human.set("pace", &self.settings.human_speed.to_variant());
-        }
         let district = self.base().get_node_as::<Node3D>("District");
         let giant_spawn = self.base().get_node_as::<Node3D>("District/GiantSpawn");
-        let exit = self.base().get_node_as::<Node3D>("District/Evacuation");
         let mut arm = self.base().get_node_as::<SpringArm3D>("Orbit/Arm");
         let mut camera = self.base().get_node_as::<Camera3D>("Orbit/Arm/Camera");
-        let mut effects = self.base().get_node_as::<Node3D>("Effects");
+        let effects = self.base().get_node_as::<Node3D>("Effects");
         self.orbit = Some(self.base().get_node_as::<Node3D>("Orbit"));
-        self.exit = exit.get_global_position();
-        // On very small maps, preserve space between the central street and the exit.
-        let exit_from_center = horizontal(self.exit - district.get_global_position()).length();
-        self.exit_radius = EXIT_RADIUS.min(exit_from_center * 0.5);
         self.targets = self
             .base()
             .get_node_as::<Node3D>("District/Targets")
@@ -1170,42 +1125,22 @@ impl INode3D for HarborRound {
                 .done();
             camera.set_position(Vector3::ZERO);
             camera.set_near((orbit.get_global_position().y * 0.025).clamp(0.05, 0.09));
-        } else {
-            let is_observer = self.player == PlayerRole::HumanObserver;
-            let safe_spawn = |point: Vector3| {
-                self.clear_of_giants(point, 12.0)
-                    && (is_observer
-                        || horizontal(point - self.exit).length_squared()
-                            > (self.exit_radius + 3.0).powi(2))
-            };
-            let spawn = is_observer
-                .then(|| self.human_observer_spawn(giant_start, GIANT_START_HEIGHT * scale))
-                .flatten()
-                .or_else(|| {
-                    self.random_spawn(giant_start, 28.0, f32::INFINITY)
-                        .filter(|&point| safe_spawn(point))
-                })
-                .or_else(|| self.find_civilian_spawn(safe_spawn))
-                .unwrap_or_else(|| {
-                    district
-                        .get_node_as::<Node3D>("HumanSpawn")
-                        .get_global_position()
-                });
-            if is_observer {
-                human.set_collision_layer(0);
-                human.set_collision_mask(SIGHT_MASK);
-                self.yaw = (spawn.x - giant_start.x).atan2(spawn.z - giant_start.z);
-            } else {
-                self.yaw = -FRAC_PI_2;
-                effects.call(
-                    "show_exit",
-                    &[self.exit.to_variant(), self.exit_radius.to_variant()],
-                );
-            }
-            human.set_global_position(spawn);
-            human.set_rotation(Vector3::UP * self.yaw);
+        } else if let Some(scene) = &self.npc_scene {
+            let spawn = self
+                .human_observer_spawn(giant_start, GIANT_START_HEIGHT * scale)
+                .or_else(|| self.find_civilian_spawn(|point| self.clear_of_giants(point, 12.0)))
+                .unwrap_or_else(|| district.get_node_as::<Node3D>("HumanSpawn").get_global_position());
+            let mut observer = scene.instantiate_as::<CharacterBody3D>();
+            observer.set_name("HumanObserver");
+            observer.set("pace", &self.settings.human_speed.to_variant());
+            observer.set_collision_layer(0);
+            observer.set_collision_mask(SIGHT_MASK);
+            self.yaw = (spawn.x - giant_start.x).atan2(spawn.z - giant_start.z);
+            observer.set_rotation(Vector3::UP * self.yaw);
+            self.base_mut().add_child(&observer);
+            observer.set_global_position(spawn);
             camera.set_h_offset(0.34);
-            self.human = Some(human);
+            self.human_observer = Some(observer);
         }
         self.effects = Some(effects);
         self.camera = Some(camera.clone());
@@ -1219,17 +1154,11 @@ impl INode3D for HarborRound {
             }
         }
         self.apply_camera_distance(scale);
-        let human_start = self.human.as_ref().map(|human| human.get_global_position());
         self.npc_limit = (self.settings.npc_initial + 4).max(10);
         // Growth and Brawl populate the map with the named combatants only.
         if self.growth_rules.is_none() {
-            for index in 0..self.settings.npc_initial {
-                let anchor = if index % 2 == 0 {
-                    giant_start
-                } else {
-                    human_start.unwrap_or(giant_start)
-                };
-                self.spawn_civilian(anchor, true);
+            for _ in 0..self.settings.npc_initial {
+                self.spawn_civilian(giant_start, true);
             }
             self.npc_spawn_in = self.next_npc_spawn();
         }
@@ -1243,9 +1172,6 @@ impl INode3D for HarborRound {
     }
 
     fn unhandled_input(&mut self, event: Gd<InputEvent>) {
-        if self.state.outcome != Outcome::Active {
-            return;
-        }
         if self.player == PlayerRole::Giant && event.is_action_pressed("toggle_view") {
             self.toggle_view();
             self.base().get_viewport().unwrap().set_input_as_handled();
@@ -1277,7 +1203,7 @@ impl INode3D for HarborRound {
         let dt = delta as f32;
         let input = Input::singleton();
         let view_axes = input.get_vector("look_left", "look_right", "look_up", "look_down");
-        if view_axes != Vector2::ZERO && self.state.outcome == Outcome::Active {
+        if view_axes != Vector2::ZERO {
             self.rotate_view(view_axes * (KEYBOARD_LOOK_SPEED * dt));
         }
         let keys = input.get_vector("move_left", "move_right", "move_forward", "move_back");
@@ -1302,81 +1228,49 @@ impl INode3D for HarborRound {
             && direction.length_squared() > 0.0001
             && axes.y > 0.25
             && direction.normalized_or_zero().dot(camera_forward) < -0.84;
-        if self.state.outcome == Outcome::Active {
-            if self.player == PlayerRole::Spectator {
-                self.move_spectator(axes, dt);
-            }
-            self.update_giant_respawns(dt);
-            self.process_path_requests();
-            self.update_civilians(dt);
-            if self.growth_rules.is_some() {
-                self.update_building_respawns(delta);
-            }
-            if self.mode == Mode::Growth {
-                self.update_map_coins(dt);
-            }
-            self.advance_giant_growth(dt);
-            for giant in &mut self.giants {
-                giant.memory.tick(dt);
-            }
-            self.hotspots.retain_mut(|(_, _, left)| {
-                *left -= dt;
-                *left > 0.0
-            });
-            self.rivals.clear();
-            self.rivals.extend(
-                self.giants
-                    .iter()
-                    .filter(|giant| giant.health_fraction > 0.0 && !giant.grabbed)
-                    .map(Rival::from_giant),
-            );
-            if let Some(mut human) = self.human.clone() {
-                let moving = direction.length_squared() > 0.0001;
-                let sprint = self.touch_sprint || input.is_action_pressed("sprint");
-                let evacuation = self.player == PlayerRole::Evacuee;
-                let was_exhausted = self.state.is_exhausted();
-                let sprinting = if evacuation {
-                    self.state.sprint(moving, sprint, dt)
-                } else {
-                    moving && sprint
-                };
-                if evacuation && !was_exhausted && self.state.is_exhausted() {
-                    self.play_audio_2d("stamina_empty", -5.0, 1.0, 0.04);
-                }
-                let speed = (if sprinting { HUMAN_SPRINT } else { HUMAN_WALK })
-                    * self.settings.human_speed;
-                drive(&mut human, direction, speed, dt, 13.0);
-                let actual_speed = ground_speed(&human);
-                let footfall = human
-                    .call(
-                        "show_motion",
-                        &[actual_speed.to_variant(), sprinting.to_variant()],
-                    )
-                    .try_to::<bool>()
-                    .unwrap_or(false);
-                if footfall
-                    && let Some(mut audio) = self.audio()
-                {
-                    audio.call(
-                        "play_human_step",
-                        &[
-                            human.get_global_position().to_variant(),
-                            sprinting.to_variant(),
-                            HUMAN_HEIGHT.to_variant(),
-                            true.to_variant(),
-                        ],
-                    );
-                }
-                if evacuation {
-                    let position = human.get_global_position();
-                    self.state
-                        .check_exit(horizontal(position - self.exit).length(), self.exit_radius);
-                }
-            }
-            self.evacuee_position = self
-                .evacuating_human()
-                .map(|body| body.get_global_position());
+        if self.player == PlayerRole::Spectator {
+            self.move_spectator(axes, dt);
         }
+        if let Some(mut observer) = self.human_observer.clone() {
+            drive(&mut observer, direction, HUMAN_WALK * self.settings.human_speed, dt, 13.0);
+            let actual_speed = ground_speed(&observer);
+            let footfall = observer.call(
+                "show_motion",
+                &[actual_speed.to_variant(), false.to_variant()],
+            ).try_to::<bool>().unwrap_or(false);
+            if footfall && let Some(mut audio) = self.audio() {
+                audio.call("play_human_step", &[
+                    observer.get_global_position().to_variant(),
+                    false.to_variant(),
+                    HUMAN_HEIGHT.to_variant(),
+                    true.to_variant(),
+                ]);
+            }
+        }
+        self.update_giant_respawns(dt);
+        self.process_path_requests();
+        self.update_civilians(dt);
+        if self.growth_rules.is_some() {
+            self.update_building_respawns(delta);
+        }
+        if self.mode == Mode::Growth {
+            self.update_map_coins(dt);
+        }
+        self.advance_giant_growth(dt);
+        for giant in &mut self.giants {
+            giant.memory.tick(dt);
+        }
+        self.hotspots.retain_mut(|(_, _, left)| {
+            *left -= dt;
+            *left > 0.0
+        });
+        self.rivals.clear();
+        self.rivals.extend(
+            self.giants
+                .iter()
+                .filter(|giant| giant.health_fraction > 0.0 && !giant.grabbed)
+                .map(Rival::from_giant),
+        );
         self.frame_observer = self.observer_position();
         let mut frames = self.capture_pair_frames(dt);
         self.update_giant_collision_passes(&frames);
@@ -1386,7 +1280,7 @@ impl INode3D for HarborRound {
             if actor.health_fraction <= 0.0 || actor.grabbed {
                 continue;
             }
-            if actor.hand_attack.is_some() && self.state.outcome == Outcome::Active {
+            if actor.hand_attack.is_some() {
                 let start = actor.body.get_global_position();
                 drive_giant(
                     &mut actor.body,
@@ -1421,9 +1315,7 @@ impl INode3D for HarborRound {
         self.giants = giants;
         self.update_pins(dt);
         self.flush_camera_impacts();
-        if self.state.outcome == Outcome::Active {
-            self.follow_camera(dt);
-        }
+        self.follow_camera(dt);
         self.update_camera_shake(dt);
         self.update_health_bars();
     }
@@ -1432,9 +1324,8 @@ impl INode3D for HarborRound {
 #[godot_api]
 impl HarborRound {
     #[func]
-    fn set_touch_motion(&mut self, axes: Vector2, sprint: bool) {
+    fn set_touch_motion(&mut self, axes: Vector2) {
         self.touch_axes = axes;
-        self.touch_sprint = sprint;
     }
 
     #[func]
@@ -1459,7 +1350,7 @@ impl HarborRound {
 
     #[func]
     pub fn clear_touch(&mut self) {
-        self.set_touch_motion(Vector2::ZERO, false);
+        self.set_touch_motion(Vector2::ZERO);
         self.touch_stand = false;
         self.touch_sit = false;
         self.touch_hand = None;
@@ -1467,7 +1358,7 @@ impl HarborRound {
 
     #[func]
     fn toggle_view(&mut self) {
-        if self.state.outcome != Outcome::Active || self.player != PlayerRole::Giant {
+        if self.player != PlayerRole::Giant {
             return;
         }
         // 0: third person full body, 1: third person diagonal foot follow, 2: first person.
@@ -1481,9 +1372,6 @@ impl HarborRound {
 
     #[func]
     fn look(&mut self, motion: Vector2) {
-        if self.state.outcome != Outcome::Active {
-            return;
-        }
         self.rotate_view(motion * MOUSE_LOOK_SENSITIVITY);
         self.follow_camera(0.0);
     }
@@ -1498,8 +1386,6 @@ impl HarborRound {
     fn pitch_limits(&self) -> (f32, f32) {
         if self.first_person || self.player == PlayerRole::Spectator {
             (-1.45, 1.45)
-        } else if matches!(self.player, PlayerRole::Evacuee | PlayerRole::HumanObserver) {
-            (-1.15, 1.45)
         } else if self.mode.uses_palm_tabletop() && !self.foot_view {
             (-1.15, TABLETOP_LOOK_UP_LIMIT)
         } else {
@@ -1534,15 +1420,6 @@ impl HarborRound {
         stand_pressed: bool,
         dt: f32,
     ) {
-        if self.state.outcome != Outcome::Active {
-            // `animate` drives the walk/idle pose and would paint over a seated or pinned
-            // body, so a finished round only freezes the gait of a free-standing actor.
-            if actor.sit.is_none() && actor.pinned_by.is_none() {
-                actor.animate(0.0, dt, 1, f32::NAN, false, false, false);
-            }
-            actor.footfall = None;
-            return;
-        }
         let mut giant = actor.body.clone();
         actor.sit_in = (actor.sit_in - dt).max(0.0);
         let can_demolish = self.can_demolish(actor);
@@ -1796,12 +1673,7 @@ impl HarborRound {
                 // Always launch immediately along body forward so off-heading inputs curve
                 // smoothly along a car-like arc instead of freezing to spin in place.
                 let align = body_forward.dot(move_dir.normalized_or_zero()).clamp(-1.0, 1.0);
-                let turn_speed_mult = if align >= 0.0 {
-                    0.62 + 0.38 * align
-                } else {
-                    0.48 + 0.14 * (1.0 + align)
-                };
-                body_forward * (giant_speed * turn_speed_mult)
+                body_forward * (giant_speed * giant_arc_speed_multiplier(align))
             }
         } else {
             carry_vel
@@ -1975,12 +1847,8 @@ impl HarborRound {
     }
 
     #[func]
-    fn configure(&mut self, giant: bool) {
-        (self.mode, self.player) = if giant {
-            (Mode::Sandbox, PlayerRole::Giant)
-        } else {
-            (Mode::Human, PlayerRole::Evacuee)
-        };
+    fn configure(&mut self, _giant: bool) {
+        (self.mode, self.player) = (Mode::Sandbox, PlayerRole::Giant);
     }
 
     pub fn apply_settings(&mut self, settings: GameSettings) {
@@ -1999,8 +1867,8 @@ impl HarborRound {
             giant.body.set("pace", &settings.giant_speed.to_variant());
             giant.body.set("human_pace", &settings.human_speed.to_variant());
         }
-        if let Some(human) = &mut self.human {
-            human.set("pace", &settings.human_speed.to_variant());
+        if let Some(observer) = &mut self.human_observer {
+            observer.set("pace", &settings.human_speed.to_variant());
         }
         if settings.shake_strength == 0.0 {
             self.reset_camera_shake();
@@ -2057,13 +1925,11 @@ impl HarborRound {
     }
 
     /// Whether periodic/manual tabletop desk hazards are allowed in this round.
-    /// Legacy Human Evacuation mode never triggers desk hazards regardless of setting.
     /// In growth the hazards stay dormant until the player's first transformation, so a
     /// human on foot is never killed by something it cannot even see arrive.
     #[func]
     fn desk_hazards_enabled(&self) -> bool {
-        self.mode != Mode::Human
-            && self.settings.desk_hazards
+        self.settings.desk_hazards
             && (self.mode != Mode::Growth || self.growth_hazards_unlocked())
     }
 
@@ -2343,8 +2209,7 @@ impl HarborRound {
     #[func]
     pub fn snapshot(&self) -> VarDictionary {
         let mut snapshot = VarDictionary::new();
-        snapshot.set("health", self.state.health);
-        snapshot.set("stamina", self.state.stamina);
+        snapshot.set("health", self.giants[0].health_fraction);
         let giant = &self.giants[0];
         snapshot.set("destroyed", self.destroyed_buildings);
         snapshot.set("giant_destroyed", giant.progress.destroyed);
@@ -2392,22 +2257,7 @@ impl HarborRound {
         );
         snapshot.set("sit_idle", giant.sit.is_some_and(|action| action.idle));
         snapshot.set("sit_ready", giant.index == 0 && self.sit_ready(giant));
-        snapshot.set("outcome", self.outcome_name());
-        if let Some(human) = self.evacuating_human() {
-            let exit = horizontal(self.exit - human.get_global_position());
-            let view = exit.rotated(Vector3::UP, -self.yaw);
-            snapshot.set("exit_angle", view.x.atan2(-view.z));
-            snapshot.set("exit_distance", exit.length());
-        }
         snapshot
-    }
-
-    pub fn outcome_name(&self) -> &'static str {
-        match self.state.outcome {
-            Outcome::Active => "playing",
-            Outcome::Evacuated => "evacuated",
-            Outcome::Lost => "lost",
-        }
     }
 
     fn follow_camera(&mut self, dt: f32) {
@@ -2420,19 +2270,11 @@ impl HarborRound {
         }
         // The body may have pivoted since the last look input; keep the head inside its cone.
         self.clamp_first_person_view();
-        let giant = &self.giants[0];
-        let player = if self.player == PlayerRole::Giant {
-            Some(&giant.body)
-        } else {
-            self.human.as_ref()
-        };
-        let Some(body) = player else {
-            return;
-        };
+        let body = self.human_observer.as_ref().unwrap_or(&self.giants[0].body);
         let mut position = body.get_global_position();
         let mut camera_pitch = 0.0;
         let (height, pitch) = if self.first_person {
-            let height = giant.height(self.max_height);
+            let height = self.giants[0].height(self.max_height);
             // Ride the live Head bone so the eye follows stepping, hand actions and
             // sitting instead of a fixed fraction of the capsule.
             if self.player == PlayerRole::Giant {
@@ -2466,7 +2308,7 @@ impl HarborRound {
             position += Vector3::FORWARD.rotated(Vector3::UP, self.yaw) * forward;
             (0.0, self.pitch)
         } else if self.player == PlayerRole::Giant {
-            let height = giant.height(self.max_height);
+            let height = self.giants[0].height(self.max_height);
             let arm_length = self.giant_arm_length(height);
             // Near guard: a zoomed-in camera inside the body climbs toward the chest instead
             // of staring between the thighs.
@@ -2485,7 +2327,7 @@ impl HarborRound {
             if self.foot_view {
                 // Foot follow: the camera sits outside and in front of the left shoe and looks
                 // back along it, so the two legs can never straddle the view.
-                let body_yaw = giant.body.get_rotation().y;
+                let body_yaw = self.giants[0].body.get_rotation().y;
                 let body_forward = Vector3::FORWARD.rotated(Vector3::UP, body_yaw);
                 let body_left = -Vector3::RIGHT.rotated(Vector3::UP, body_yaw);
                 self.yaw = (body_yaw + PI + FOOT_VIEW_YAW_OFFSET).rem_euclid(TAU);
@@ -2665,15 +2507,8 @@ impl HarborRound {
     fn observer_position(&self) -> Vector3 {
         match self.player {
             PlayerRole::Spectator => self.orbit.as_ref().unwrap().get_global_position(),
-            PlayerRole::Giant => self.giants[0].body.get_global_position(),
-            _ => self.human.as_ref().unwrap().get_global_position(),
+            _ => self.human_observer.as_ref().unwrap_or(&self.giants[0].body).get_global_position(),
         }
-    }
-
-    fn evacuating_human(&self) -> Option<&Gd<CharacterBody3D>> {
-        self.human
-            .as_ref()
-            .filter(|_| self.player == PlayerRole::Evacuee)
     }
 
     /// Current view mode: 0 = third person full body, 1 = diagonal foot follow, 2 = first person.
@@ -2709,7 +2544,7 @@ impl HarborRound {
     /// Selects a view mode directly (touch buttons, tests). `V` cycles through the same modes.
     #[func]
     fn set_camera_view(&mut self, mode: i32) {
-        if self.state.outcome != Outcome::Active || self.player != PlayerRole::Giant {
+        if self.player != PlayerRole::Giant {
             return;
         }
         self.manual_view = Some(mode.clamp(0, 2) as u8);
@@ -2721,7 +2556,7 @@ impl HarborRound {
     /// Wheel zoom clamped to the configured range.
     #[func]
     fn zoom_by(&mut self, steps: f32) {
-        if self.player != PlayerRole::Giant || self.state.outcome != Outcome::Active {
+        if self.player != PlayerRole::Giant {
             return;
         }
         self.camera_zoom_target = (self.camera_zoom_target * (1.0 + steps * CAMERA_ZOOM_STEP))
@@ -2995,7 +2830,7 @@ impl HarborRound {
     }
 
     fn set_camera_shake_offsets(&mut self, x: f32, y: f32) {
-        let shoulder = if self.human.is_some() { 0.34 } else { 0.0 };
+        let shoulder = if self.human_observer.is_some() { 0.34 } else { 0.0 };
         if let Some(camera) = &mut self.camera {
             if self.growth_rules.is_some() || self.first_person {
                 // Angular motion keeps fine differences in strength visible at centimeter scale.
@@ -3215,9 +3050,6 @@ impl HarborRound {
         let radius = HUMAN_RADIUS * scale;
         let is_safe = |point: Vector3| {
             self.clear_of_giants(point, 12.0)
-                && self.evacuating_human().is_none_or(|human| {
-                    horizontal(point - human.get_global_position()).length_squared() > 100.0
-                })
                 && self.civilians.iter().all(|npc| {
                     let clearance = (radius + npc.size.radius + 0.3).max(3.0);
                     horizontal(point - npc.body.get_global_position()).length_squared()
@@ -3482,13 +3314,7 @@ impl HarborRound {
         if self.npc_spawn_in <= 0.0 {
             self.npc_spawn_in = self.next_npc_spawn();
             if self.civilians.len() < self.npc_limit {
-                let anchor = if godot::global::randf() < 0.65 {
-                    giant
-                } else {
-                    self.evacuating_human()
-                        .map_or(giant, |human| human.get_global_position())
-                };
-                self.spawn_civilian(anchor, false);
+                self.spawn_civilian(giant, false);
             }
         }
     }
@@ -3509,22 +3335,10 @@ impl HarborRound {
         let actor_height = actor.height(self.max_height);
         let human_ignore_ratio = self.settings.human_ignore_ratio;
         let humans = self
-            .evacuating_human()
-            .into_iter()
-            .map(|body| {
-                (
-                    body,
-                    BodySize::STANDARD_HUMAN,
-                    self.evacuee_position
-                        .unwrap_or_else(|| body.get_global_position()),
-                )
-            })
-            .chain(
-                self.civilians
-                    .iter()
-                    .filter(|npc| npc.remove_in.is_none() && !npc.grabbed)
-                    .map(|npc| (&npc.body, npc.size, npc.position)),
-            )
+            .civilians
+            .iter()
+            .filter(|npc| npc.remove_in.is_none() && !npc.grabbed)
+            .map(|npc| (&npc.body, npc.size, npc.position))
             .chain(
                 self.rivals
                     .iter()
@@ -3911,7 +3725,7 @@ impl HarborRound {
             let fits_grab = HandMove::GrabCrush.size_allows(my_height, target.size.height);
             let close_peer = fits_punch && offset.length() <= close_combat_range(my_height, target_radius);
             let attacking = actor.intent == Intent::Attack || (visible && close_peer);
-            if visible && self.mode != Mode::Human && attacking {
+            if visible && attacking {
                 // A sit always drops the pelvis *behind* the body, so the only useful moment
                 // to sit on a target is when it is already in the rear landing zone. That is
                 // also what `maybe_start_ai_combat_sit` checks; asking first keeps the AI from
@@ -3937,7 +3751,7 @@ impl HarborRound {
                     || actor.last_footfall.as_ref().is_none_or(|sole| !sole.left),
                     |step| step.sole.left,
                 );
-                chase_goal = Some(ai::combat_approach(
+                let goal = ai::combat_approach(
                     position,
                     predicted,
                     heading,
@@ -3945,7 +3759,17 @@ impl HarborRound {
                     target.size.height / my_height,
                     left_shoe,
                     offset.length() <= lead_range,
-                ));
+                );
+                let approach = horizontal(goal - position);
+                let turn_heading = approach.normalized_or_zero();
+                let alignment = heading.dot(turn_heading).clamp(-1.0, 1.0);
+                let turn_radius = speed * giant_arc_speed_multiplier(alignment)
+                    / (giant_yaw_rate(scale) * steering_pace(self.settings.giant_speed));
+                if visible && !approaching && ai::needs_close_pivot(approach, heading, turn_radius) {
+                    *hold_heading = Some(turn_heading);
+                    return Vector3::ZERO;
+                }
+                chase_goal = Some(goal);
             }
         }
         if forage_for_coin || (!can_demolish && chase_goal.is_none()) {
@@ -4565,8 +4389,9 @@ impl HarborRound {
         });
         // Every target in the same impact uses the upgrade state at its start.
         let growth = self.growth_rules.is_some();
+        let upgraded_sandbox_attack =
+            self.mode == Mode::Sandbox && actor.progress.sandbox_heavy_attacks_destroy();
         let damage = if growth { giant_damage } else { 1.0 };
-        let one_hit_buildings = !growth && actor.progress.one_hit_buildings();
         let building_damage = if growth {
             GROWTH_BUILDING_INTEGRITY / growth_building_hits(height) as f32
         } else {
@@ -4585,7 +4410,8 @@ impl HarborRound {
             if target.footprint.building && method == DefeatMethod::Step && !crush_buildings {
                 continue;
             }
-            let destroy_on_hit = (one_hit_buildings || crush_buildings) && target.footprint.building;
+            let destroy_on_hit = (crush_buildings || upgraded_sandbox_attack)
+                && target.footprint.building;
             let target_damage = if target.footprint.building {
                 building_damage
             } else if growth {
@@ -4642,24 +4468,6 @@ impl HarborRound {
                 npc.hurt(damage, self.growth_rules.is_none());
             }
         }
-        let mut evacuee_hurt = false;
-        if self.player == PlayerRole::Evacuee
-            && self.state.outcome == Outcome::Active
-            && let Some(human) = &mut self.human
-        {
-            let position = human.get_global_position();
-            if in_vertical_range(position.y, HUMAN_HEIGHT) && area.reaches(position, HUMAN_RADIUS) {
-                self.state.hurt();
-                if self.state.outcome == Outcome::Lost {
-                    human.call("show_fall", &[]);
-                } else {
-                    evacuee_hurt = true;
-                }
-            }
-        }
-        if evacuee_hurt {
-            self.play_audio_2d("human_hurt", -1.5, 1.0, 0.04);
-        }
         if shattered {
             self.refresh_damage_targets(actor);
         }
@@ -4682,16 +4490,12 @@ impl HarborRound {
 
     fn can_crush_buildings(&self, actor: &Giant) -> bool {
         self.can_demolish(actor)
-            && self.mode.allows_step_demolition(actor.scale, actor.progress.destroyed)
+            && self.mode.allows_step_demolition(actor.scale)
     }
 
     fn sync_building_mask(&self, body: &mut Gd<CharacterBody3D>, crush: bool) {
         let mask = body.get_collision_mask();
-        let scenery = if self.mode == Mode::Human {
-            BUILDING_LAYER
-        } else {
-            BUILDING_LAYER | RUBBLE_LAYER
-        };
+        let scenery = BUILDING_LAYER | RUBBLE_LAYER;
         let new_mask = if crush { mask & !scenery } else { mask | scenery };
         if new_mask != mask {
             body.set_collision_mask(new_mask);
@@ -4896,8 +4700,7 @@ fn drive_giant(
     if direction.length_squared() > 0.0001 {
         // Sublinear pace scaling keeps 1x turning identical while preventing 4x Growth/Brawl
         // giants from whipping around at 780 deg/s like spinning tops.
-        let turn_pace = pace.max(0.1).sqrt().min(1.65);
-        turn_giant_smooth(body, yaw_vel, direction, dt * turn_pace, scale, human);
+        turn_giant_smooth(body, yaw_vel, direction, dt * steering_pace(pace), scale, human);
     } else {
         *yaw_vel *= (1.0 - dt * 10.0).max(0.0);
         if yaw_vel.abs() < 0.01 {
@@ -4905,6 +4708,22 @@ fn drive_giant(
         }
     }
     body.move_and_slide();
+}
+
+fn steering_pace(pace: f32) -> f32 {
+    pace.max(0.1).sqrt().min(1.65)
+}
+
+fn giant_yaw_rate(scale: f32) -> f32 {
+    0.90 * scale.powf(-0.28).clamp(0.45, 1.05)
+}
+
+fn giant_arc_speed_multiplier(alignment: f32) -> f32 {
+    if alignment >= 0.0 {
+        0.62 + 0.38 * alignment
+    } else {
+        0.48 + 0.14 * (1.0 + alignment)
+    }
 }
 
 /// Critically damped second-order yaw controller. Giants use a bounded car-like steering
@@ -4926,7 +4745,7 @@ fn turn_giant_smooth(
         (3.50 * size_factor, 26.0 * size_factor, 9.2 * size_factor.sqrt())
     } else {
         let size_factor = scale.powf(-0.28).clamp(0.45, 1.05);
-        (0.90 * size_factor, 18.0 * size_factor, 7.6 * size_factor.sqrt())
+        (giant_yaw_rate(scale), 18.0 * size_factor, 7.6 * size_factor.sqrt())
     };
 
     let accel = diff * stiffness - *yaw_vel * damping;
