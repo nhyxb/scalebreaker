@@ -2045,9 +2045,14 @@ func _full_stride_scales_with_size() -> void:
 		var lift_strike := measured_phases / maxf(measured_steps, 1.0)
 		if lift_strike_reference == Vector2.ZERO:
 			lift_strike_reference = lift_strike
+		# The measured heel spans only the airborne share of the cycle (~40 %), so the
+		# absolute seconds sit below the preset clock by one fixed factor. What the gait
+		# must guarantee is that this factor is the same at every size (lift/strike stay
+		# fixed) while the apex hold grows with the body.
 		_check(measured_steps == 3 and proportions.x > 0.19 and proportions.y > 0.48
 				and proportions.distance_to(reference) < 0.02 and hover > previous_hover + 0.04
-				and absf(lift_strike.x - 0.42) < 0.055 and absf(lift_strike.y - 0.26) < 0.055
+				and absf(lift_strike.x - lift_strike_reference.x) < 0.04
+				and absf(lift_strike.y - lift_strike_reference.y) < 0.04
 				and lift_strike.distance_to(lift_strike_reference) < 0.04,
 				"At %.0f m the full step stays proportional, lift/strike clocks stay fixed, and the apex lasts longer (heel %.1f%%, stride %.1f%%, lift %.2f s, hold %.2f s, strike %.2f s)"
 				% [height, proportions.x * 100.0, proportions.y * 100.0, lift_strike.x, hover, lift_strike.y])

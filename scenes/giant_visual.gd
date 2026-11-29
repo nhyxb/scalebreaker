@@ -16,8 +16,8 @@ const STANCE_SETTLE_SECONDS := 0.50
 # strike never slow down as giants grow; only the apex hold lengthens.
 const SWING_LIFT_SECONDS := 0.42
 const SWING_STRIKE_SECONDS := 0.26
-const SWING_HOLD_BASE_SECONDS := 0.12
-const SWING_HOLD_PER_SQRT := 0.38
+const SWING_HOLD_BASE_SECONDS := 0.30
+const SWING_HOLD_PER_SQRT := 1.18
 
 # Crouch -> pick up from ground -> stand up -> crush -> recover animation tuning.
 const PICKUP_CRUSH_TIME := 0.745

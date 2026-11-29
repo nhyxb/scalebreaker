@@ -21,6 +21,7 @@ func _run() -> void:
 	root.add_child(_game)
 	await process_frame
 	await _check_settings()
+	await _check_palm_tabletop()
 	await _check_opening_spacing()
 	await _check_respawn_range_and_kill_coin()
 	await _check_wide_random_start()
@@ -95,6 +96,50 @@ func _check_settings() -> void:
 			heights[actor.height] = true
 	_check(actors.size() == 4 and heights.size() == 4,
 			"Each opening giant independently samples the custom range and can fight at any height")
+	_game.show_menu()
+
+
+## Brawl shares the same palm-sized diorama tray beside the seated giant as Sandbox and
+## Growth: 10 cm inner tray, tray nudged toward the giant, and the ~86 deg upward look.
+func _check_palm_tabletop() -> void:
+	_save({"giant_count": 2, "random_start": false, "giant_height": 25.2})
+	_game.start_brawl()
+	await _ticks(4)
+	var round := _round()
+	var sky := _game.get_node("Skybox")
+	var bedroom := sky.get_bedroom() as Node3D
+	var district := round.get_node("District")
+	var camera := root.get_camera_3d()
+	var anchor: Node3D = bedroom.sandbox_anchor
+	var frame := district.get_node("SandboxFrame") as MeshInstance3D
+	var tray := bedroom._transform_aabb(
+			bedroom.global_transform.affine_inverse() * frame.global_transform, frame.get_aabb()) as AABB
+	var desk := bedroom._subtree_aabb(
+			bedroom.get_node("Furniture/Desk"), Transform3D.IDENTITY) as AABB
+	_check(is_equal_approx(float(district.map_side) / bedroom.scale.x, 0.10)
+			and anchor.global_position.length() < 0.05
+			and is_equal_approx(tray.position.y, desk.end.y) and tray.end.z < desk.end.z,
+			"Brawl rides the same 10 cm palm tray sitting flush on the desk")
+
+	round.look(Vector2(0.0, -1200.0))
+	await _ticks(2)
+	var observer: Node = sky.get_yumeka()
+	var face_framed := true
+	var giant := round.get_node("Giant") as Node3D
+	for height: float in [25.2, 500.0]:
+		round.debug_resize_giant(0, height)
+		for point: Vector3 in [Vector3(0.0, 0.02, 0.0), Vector3(640.0, 0.02, -640.0)]:
+			giant.position = point
+			await _ticks(2)
+			round.look(Vector2(0.0, -1200.0))
+			if observer != null and observer.debug_is_mounted():
+				var face: Vector3 = (observer.debug_bone_world_pos("Eye_L")
+						+ observer.debug_bone_world_pos("Eye_R")) * 0.5
+				face_framed = face_framed and camera.is_position_in_frustum(face)
+	_check(observer == null or not observer.debug_is_mounted() or face_framed,
+			"Looking straight up in Brawl frames the seated giant, as in Sandbox and Growth")
+	_check(-camera.global_basis.z.y > 0.99 and camera.global_position.y > 0.0,
+			"Brawl keeps the ~86 deg upward body camera instead of the old 15 deg boom limit")
 	_game.show_menu()
 
 

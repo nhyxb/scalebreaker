@@ -24,7 +24,7 @@ pub const RUBBLE_LAYER: u32 = 16;
 /// stretches as giants grow. Mirrors `giant_visual.gd::_swing_hold_seconds`.
 pub fn giant_swing_hold_seconds(scale: f32) -> f32 {
     let size = (scale.sqrt() - 1.0).max(0.0) / (30.0_f32.sqrt() - 1.0);
-    0.12 + 0.38 * size
+    0.30 + 1.18 * size
 }
 
 /// Total airborne duration (lift + apex hold + strike) at a body scale.
@@ -64,8 +64,10 @@ impl Mode {
         matches!(self, Self::Growth | Self::Brawl)
     }
 
+    /// Every mode rides the same palm-sized diorama tray beside the seated giant, so all
+    /// of them share the 10 cm tabletop scale and the ~86° upward body-camera range.
     pub fn uses_palm_tabletop(self) -> bool {
-        matches!(self, Self::Sandbox | Self::Growth)
+        matches!(self, Self::Sandbox | Self::Growth | Self::Brawl)
     }
 
     pub fn allows_step_demolition(self, scale: f32) -> bool {

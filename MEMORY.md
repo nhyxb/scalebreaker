@@ -19,6 +19,8 @@
 - 存档接口同步收敛：`start_sandbox()`、`get_mode_settings(index)`、`save_all_mode_settings(giant, growth, brawl)`、`save_all_settings(giant, growth, brawl, audio)`；`start_mode(bool)`／`get_settings(bool)`／`save_mode_settings(human, giant, growth)` 已删除。旧存档 `settings/human` 段与 `exit_distance` 等遗留键静默忽略（`tests/playtest.gd` 有旧档回归）。
 - 成长模式的人类观察角色改名 `HumanObserver`，走 `HUMAN_WALK × human_speed` 行走、不结生命。`HUMAN_SPRINT` 现在只服务于 `footfall_lead_cap` 的 AI 预判上限。
 
+- **三种模式共用巴掌沙盘**（2026-11-29 修）：`Mode::uses_palm_tabletop()` 现返回 `Sandbox | Growth | Brawl`。此前只列前两者，导致大乱斗仍用旧版 1:6,667 桌面位置、且拿不到 86° 抬头限位，表现为巨人站在沙盘木框外。写新模式的沙盘相关逻辑时记得同步这个函数，回归在 `tests/brawl_playtest.gd::_check_palm_tabletop()`。
+
 ## 待实施计划（2026-11-28）
 
 - [PLAN.md 的「大体型步态与模式平衡」](PLAN.md) 一~四节已实施并通过全部回归，见 CHANGELOG 顶部条目。剩余是首轮试调数值的实机手感与安卓真机复测（遵守隔离显示规则，不要用 llvmpipe 跑帧率）。
@@ -34,7 +36,7 @@
 
 ## 巨人重步与鞋印（2026-11-27）
 
-- **重步是三段固定时钟（2026-11-29 定稿）**：抬脚 `SWING_LIFT_SECONDS = 0.42 s`、顶点停顿 `0.12 + 0.38 × (√scale−1)/(√30−1)` 秒、砸地 `SWING_STRIKE_SECONDS = 0.26 s`；抬/落两段**不随体型变慢**，体型只拉长顶点停顿。`rust/src/rules.rs::giant_swing_hold_seconds/giant_swing_total_seconds` 与 `giant_visual.gd::_swing_hold_seconds/_swing_total_seconds` 是同一组常数的镜像，改一边必须同步另一边。地速 `giant_size_speed_factor(scale) = scale × T(1)/T(scale)`：只补偿被拉长的停顿，不再额外随体型衰减（旧的 `(3.5/scale)^0.62` 衰减已删除）。`_swing_hover_bounds()` 已不存在，脚掌俯仰包络、`_last_swing_hover_frac/secs`、`heavy_step_preview().eta` 全部由三段时钟推导。回归 `growth_playtest.gd::_full_stride_scales_with_size()` 用 100／200／500 米实际帧数核对抬脚 ≈0.42 s、砸地 ≈0.25 s、停顿 0.22／0.29／0.43 s。
+- **重步是三段固定时钟（2026-11-29 二次调参定稿）**：设计时钟为抬脚 `SWING_LIFT_SECONDS = 0.42 s`、顶点停顿 `0.30 + 1.18 × (√scale−1)/(√30−1)` 秒、砸地 `SWING_STRIKE_SECONDS = 0.26 s`；抬/落两段**不随体型变慢**，体型只拉长顶点停顿。**摆动窗口只占步态周期的 40 %（`CONTACT_FRACTION = 0.60`），所以实测秒数 ≈ 设计时钟 × 0.81**：实测 100/200/500 米停顿为 0.48/0.66/1.01 s、抬脚恒 0.34 s、砸地恒 0.21 s。**调参必须按实测值反推，不能直接拿设计常量当秒数**（本轮先按 0.40+0.80 拍脑袋，实测只有 0.44/0.54/0.76 s）。`rust/src/rules.rs::giant_swing_hold_seconds/giant_swing_total_seconds` 与 `giant_visual.gd::_swing_hold_seconds/_swing_total_seconds` 是同一组常数的镜像，改一边必须同步另一边。地速 `giant_size_speed_factor(scale) = scale × T(1)/T(scale)`：只补偿被拉长的停顿，不再额外随体型衰减（旧的 `(3.5/scale)^0.62` 衰减已删除）。`_swing_hover_bounds()` 已不存在，脚掌俯仰包络、`_last_swing_hover_frac/secs`、`heavy_step_preview().eta` 全部由三段时钟推导。回归 `growth_playtest.gd::_full_stride_scales_with_size()` 用 100／200／500 米实际帧数核对：抬脚/砸地跨身高**恒定**（对基准差值 < 0.04 s）且停顿逐档递增，**不要再把断言硬钉在 0.42/0.26 秒**（那是设计时钟，不是实测秒数）。
 - `giant_visual.gd` 使用四种皮肤各自的左右鞋底凸轮廓，摆脚约到 46% 时锁定横向落点和朝向，后段加速垂落。支撑脚按世界坐标锁定，停步会完成当前摆脚，需要收脚时另一只鞋单独结算。只有着地事件才传给 `round/footfalls.rs`，每次包含 `center / yaw / half_extents / left / profile`。鞋底局部坐标 X 向右、-Z 向前，轮廓以半长宽归一化。
 - `HarborRound::resolve_footfall()` 用同一鞋底区域同时提交建筑、行人和对手的命中判定、扬尘、低频空间音效和一次震动。成长模式的 40 米巨人以及任意身高的沙盒、大乱斗巨人可直接穿楼拆毁，鞋底命中也可结算拆楼。手部和坐压沿用各自入口。
 - `heavy_step_preview()` 提供预测 `eta / progress / locked / lift`，AI 可用早期预测避让。严格比较最终落点时等 `locked`，以 `growth_actors()` 的 `footfall_count` 和 `last_footfall_*` 确认。市民优先远离即将着地的鞋底，复用原有恐慌状态。
