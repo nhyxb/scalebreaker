@@ -30,13 +30,13 @@ func _run() -> void:
 	growth_tab.pressed.emit()
 	await process_frame
 	_check(panel.visible and scroll.get_v_scroll_bar().max_value > scroll.size.y, "growth options fit a scrollable settings card")
-	var map_size := panel.find_child("map_side", true, false) as SpinBox
-	var line := map_size.get_line_edit()
-	_check(map_size.is_visible_in_tree() and map_size.size.y >= 50.0
-			and map_size.allow_lesser and map_size.allow_greater
+	var coin_count := panel.find_child("coin_count", true, false) as SpinBox
+	var line := coin_count.get_line_edit()
+	_check(coin_count.is_visible_in_tree() and coin_count.size.y >= 50.0
+			and coin_count.allow_lesser and coin_count.allow_greater
 			and line.virtual_keyboard_type == LineEdit.KEYBOARD_TYPE_NUMBER
-			and _view.get("_font_regular").has_char("图".unicode_at(0)),
-			"Map size has unrestricted touch input, a numeric keyboard and bundled Chinese glyphs")
+			and _view.get("_font_regular").has_char("金".unicode_at(0)),
+			"Growth numbers have unrestricted touch input, a numeric keyboard and bundled Chinese glyphs")
 	(panel.find_child("SettingsPageGraphics", true, false) as BaseButton).pressed.emit()
 	await process_frame
 	var own_shake := panel.find_child("own_camera_shake", true, false) as CheckButton
@@ -47,9 +47,9 @@ func _run() -> void:
 	await process_frame
 	_check((panel.find_child("coin_count", true, false) as SpinBox).value == 200.0
 			and (panel.find_child("coin_interval", true, false) as SpinBox).value == 60.0
-			and (panel.find_child("coin_growth_rate", true, false) as SpinBox).value == 1.0
-			and (panel.find_child("building_growth_rate", true, false) as SpinBox).value == 3.0,
-			"touch growth settings expose the map-wide coin defaults and split growth rates")
+			and (panel.find_child("coin_score_rate", true, false) as SpinBox).value == 1.0
+			and (panel.find_child("building_score_rate", true, false) as SpinBox).value == 1.0,
+			"touch growth settings expose the map-wide coin defaults and score rates")
 	_game.notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
 	_check(not panel.visible and _game.get_screen() == "menu", "Back dismisses settings first")
 

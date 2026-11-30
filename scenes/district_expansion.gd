@@ -42,6 +42,18 @@ const TILE_STEP := 12.0
 const QUAY_MARGIN := 20.0
 const RENDER_CHUNK_SIZE := 108.0
 
+# The rectangle grows toward -Z only: the +Z edge beside Yumeka keeps its original
+# half-width of land, and the expanded north belt adds the two sparser segments.
+const SOUTH_SEGMENT_BZ := -14 # blocks bz >= this keep the classic dense harbour
+const NORTH_SEGMENT_BZ := -31 # blocks bz <= this are the sparse residential/industrial belt
+# Roads only ever run on tract boundaries, never inside a tract: the dense south is cut
+# into 144 m tracts, the middle/north belts into 288 m tracts. Boundaries sit at block
+# index k with posmod(k - TRACT_ANCHOR, pitch) == 0, which keeps the preserved 2x2 core
+# inside one road-free civic tract.
+const TRACT_ANCHOR := 2
+const SOUTH_TRACT := 4
+const NORTH_TRACT := 8
+
 # Zone identifiers for the harbor blocks.
 const ZONE_CORE := 0
 const ZONE_PARK := 1
@@ -52,6 +64,14 @@ const ZONE_REFINERY := 5
 const ZONE_SHIPYARD := 6
 const ZONE_HISTORIC := 7
 const ZONE_OLDCORE := 8
+const ZONE_BASIN := 9
+const ZONE_MEADOW := 10
+
+# The mid-belt harbour basin (港池) fills one whole 8-block X tract of the middle band:
+# its north half is open water and its south half is a quay container yard. Expressed in
+# block coordinates and shared by _tract_zone (skip lots) and _build_harbor_basin.
+const BASIN_BX := Vector2i(-6, 1)
+const BASIN_BZ := Vector2i(-22, -19)
 
 # Bitmask for road neighbor connectivity
 const DIR_N := 1
@@ -156,7 +176,8 @@ static var _kit_scenes: Dictionary = {}
 static var _kit_merged: Dictionary = {}
 
 
-static func populate(district: Node3D, micro_ground: bool, half_land: float) -> PackedVector3Array:
+static func populate(district: Node3D, micro_ground: bool, half_width: float,
+		south_edge: float, north_edge: float) -> PackedVector3Array:
 	_ensure_materials()
 	var roads_node: Node3D = district.get_node("Roads")
 	var lots_node: Node3D = district.get_node("Lots")
@@ -176,29 +197,38 @@ static func populate(district: Node3D, micro_ground: bool, half_land: float) -> 
 	var lamp_transforms: Array[Transform3D] = []
 	var bollard_transforms: Array[Transform3D] = []
 	var car_transforms: Dictionary[String, Array] = {}
-	var lot_pads: Dictionary[Material, Array] = {}
 
-	var half_blocks := floori((half_land - QUAY_MARGIN) / BLOCK_STEP)
-	var core_road_edge := mini(3, floori((half_land - TILE_STEP * 0.5) / TILE_STEP))
-	var road_edge := maxi(half_blocks * 3, core_road_edge)
-	var spawn_points := _build_roads(roads_node, lamp_transforms, car_transforms, micro_ground, road_edge)
-	if road_edge < 0:
+	# Block grid: symmetric in X, asymmetric in Z (dense south edge unchanged, expanded
+	# north belt reaching the far rim of the tray).
+	var half_blocks_x := floori((half_width - QUAY_MARGIN) / BLOCK_STEP)
+	var half_blocks_south := floori((south_edge - QUAY_MARGIN) / BLOCK_STEP)
+	var half_blocks_north := floori((-north_edge - QUAY_MARGIN) / BLOCK_STEP)
+	var core_road_edge := mini(3, floori((half_width - TILE_STEP * 0.5) / TILE_STEP))
+	var road_edge_x := maxi(half_blocks_x * 3, core_road_edge)
+	var road_edge_north := maxi(half_blocks_north * 3, core_road_edge)
+	var road_edge_south := maxi(half_blocks_south * 3, core_road_edge)
+	var spawn_points := _build_roads(roads_node, lamp_transforms, car_transforms, micro_ground,
+			road_edge_x, road_edge_north, road_edge_south)
+	if road_edge_x < 0:
 		spawn_points.append(Vector3.UP * 0.02)
-	elif road_edge < 3:
-		var end := minf(half_land - 8.0, road_edge * TILE_STEP + 4.0)
+	elif road_edge_x < 3:
+		var end := minf(half_width - 8.0, road_edge_x * TILE_STEP + 4.0)
 		if end > 0.0:
 			for direction in [Vector3.FORWARD, Vector3.BACK, Vector3.LEFT, Vector3.RIGHT]:
 				spawn_points.append(direction * end + Vector3.UP * 0.02)
-	_build_sandbox_frame(district, half_land)
-	_build_seawalls_and_maritime(bollard_transforms, half_land)
+	_build_sandbox_frame(district, half_width, south_edge, north_edge)
+	_build_seawalls_and_maritime(bollard_transforms, half_width, south_edge, north_edge)
 
 	var building_id := 1
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 20261122
+	var lot_pads: Dictionary[Material, Array] = {}
+	var tract_pads: Dictionary[Material, Array] = {}
 
-	for bx in range(-half_blocks, half_blocks):
-		for bz in range(-half_blocks, half_blocks):
-			var zone := _zone_of(bx, bz)
+	# Dense south: classic per-block zoning, now threaded only by 144 m avenues.
+	for bz in range(SOUTH_SEGMENT_BZ, half_blocks_south):
+		for bx in range(-half_blocks_x, half_blocks_x):
+			var zone := _zone_south(bx, bz)
 			if zone == ZONE_CORE:
 				continue
 			var center := Vector3(bx * BLOCK_STEP + 18.0, 0.0, bz * BLOCK_STEP + 18.0)
@@ -214,7 +244,7 @@ static func populate(district: Node3D, micro_ground: bool, half_land: float) -> 
 				ZONE_OLDCORE:
 					building_id = _build_oldharbor_block(targets_node, scenery, center, bx, bz, rng, building_id)
 				ZONE_CONTAINERS:
-					building_id = _build_container_block(targets_node, scenery, center, bx, bz, rng, building_id, half_land)
+					building_id = _build_container_block(targets_node, scenery, center, bx, bz, rng, building_id, south_edge)
 				ZONE_REFINERY:
 					building_id = _build_refinery_block(targets_node, scenery, center, bx, bz, rng, building_id)
 				ZONE_SHIPYARD:
@@ -222,14 +252,37 @@ static func populate(district: Node3D, micro_ground: bool, half_land: float) -> 
 				ZONE_HISTORIC:
 					building_id = _build_historic_block(targets_node, center, bx, bz, rng, building_id,
 							tree_transforms, tree_scales)
+				ZONE_MEADOW:
+					_build_meadow_block(scenery, center, bx, bz, rng, tree_transforms, tree_scales, micro_ground)
+
+	# Middle and north belts: complete open tracts bounded by avenues only.
+	var tz := _tract_start(-half_blocks_north, NORTH_TRACT)
+	while tz < SOUTH_SEGMENT_BZ:
+		var z_from := maxi(tz, -half_blocks_north)
+		var z_to := mini(tz + NORTH_TRACT, SOUTH_SEGMENT_BZ)
+		var tx := _tract_start(-half_blocks_x, NORTH_TRACT)
+		while tx < half_blocks_x:
+			var x_from := maxi(tx, -half_blocks_x)
+			var x_to := mini(tx + NORTH_TRACT, half_blocks_x)
+			var zone := _tract_zone(tx, tz)
+			var center := Vector3((x_from + x_to) * 0.5 * BLOCK_STEP, 0.0,
+					(z_from + z_to) * 0.5 * BLOCK_STEP)
+			var size := Vector2((x_to - x_from) * BLOCK_STEP, (z_to - z_from) * BLOCK_STEP)
+			_add_tract_pad(tract_pads, center, size, zone)
+			building_id = _build_tract(targets_node, scenery, rng, building_id, zone, center,
+					size, x_from, x_to, z_from, z_to, tree_transforms, tree_scales, micro_ground)
+			tx += NORTH_TRACT
+		tz += NORTH_TRACT
 
 	_batch_lot_pads(lots_node, lot_pads, micro_ground)
+	_batch_lot_pads(lots_node, tract_pads, micro_ground)
 
 	# Keep the coast clear of the original blocks on compact maps.
-	if half_blocks > 0:
-		_add_lighthouse(targets_node, Vector3(half_land - 12.0, 0.02, -half_land + 12.0))
-		_add_radar_tower(targets_node, Vector3(-half_land + 12.0, 0.02, -half_land + 12.0))
-		_build_waterfront_quays(targets_node, scenery, rng, building_id, half_land)
+	if half_blocks_x > 0:
+		_add_lighthouse(targets_node, Vector3(half_width - 12.0, 0.02, north_edge + 12.0))
+		_add_radar_tower(targets_node, Vector3(-half_width + 12.0, 0.02, north_edge + 12.0))
+		building_id = _build_waterfront_quays(targets_node, scenery, rng, building_id,
+				half_width, south_edge, north_edge)
 
 	# Batch-render all trees, streetlamps, parked cars and quay bollards, one MultiMesh each.
 	_build_tree_multimesh(batches, tree_transforms, tree_scales)
@@ -239,7 +292,45 @@ static func populate(district: Node3D, micro_ground: bool, half_land: float) -> 
 	return spawn_points
 
 
-static func _zone_of(bx: int, bz: int) -> int:
+## Avenue pitch of the belt a tile line sits in: 144 m tracts in the dense south,
+## 288 m tracts across the middle and north belts.
+static func _segment_tract(gz: int) -> int:
+	return SOUTH_TRACT if gz >= SOUTH_SEGMENT_BZ * 3 else NORTH_TRACT
+
+
+## True when a block boundary doubles as a tract boundary (and therefore an avenue line).
+static func _is_avenue(block_boundary: int, pitch: int) -> bool:
+	return posmod(block_boundary - TRACT_ANCHOR, pitch) == 0
+
+
+## First block index of the tract containing `value`.
+static func _tract_start(value: int, pitch: int) -> int:
+	return TRACT_ANCHOR + floori(float(value - TRACT_ANCHOR) / float(pitch)) * pitch
+
+
+## Zone of a whole middle/north tract. `tx`/`tz` are tract start block indices; `i` is
+## the X-tract index (0 = the tract just east of the core, negatives are west of it).
+static func _tract_zone(tx: int, tz: int) -> int:
+	var i := roundi(float(tx - TRACT_ANCHOR) / float(NORTH_TRACT))
+	if tz >= NORTH_SEGMENT_BZ:
+		# Middle belt: the basin tract, two open freight yards and wide parkland.
+		if tz == BASIN_BZ.x:
+			return ZONE_BASIN
+		if i == -2 or i == 0:
+			return ZONE_CONTAINERS
+		return ZONE_PARK
+	# North belt: light industry in the west, sparse housing centre/east, split by a
+	# tree-meadow strip so the belt never reads as another dense checkerboard.
+	if i <= -2:
+		return ZONE_REFINERY
+	if i == -1:
+		return ZONE_MEADOW
+	return ZONE_HISTORIC
+
+
+## The original square-harbour zoning, kept verbatim for every block the south
+## segment still covers so the familiar +Z district feels exactly as before.
+static func _zone_south(bx: int, bz: int) -> int:
 	# Preserve original 2x2 central core ([-36..+36]^2) untouched.
 	if bx >= -1 and bx <= 0 and bz >= -1 and bz <= 0:
 		return ZONE_CORE
@@ -291,33 +382,32 @@ static func _zone_of(bx: int, bz: int) -> int:
 # ---------------------------------------------------------------------------
 
 static func _build_roads(roads_node: Node3D, lamps: Array[Transform3D],
-		cars: Dictionary[String, Array], micro_ground: bool, road_edge: int) -> PackedVector3Array:
+		cars: Dictionary[String, Array], micro_ground: bool, road_edge_x: int,
+		road_edge_north: int, road_edge_south: int) -> PackedVector3Array:
 	for child in roads_node.get_children():
 		roads_node.remove_child(child)
 		child.queue_free()
 
 	var spawn_points := PackedVector3Array()
+	# Two detail tiers per tile type: full pavement inside the dense south, and a
+	# low-poly asphalt-only slab for the far belt (both stay one MultiMesh per tier).
 	var tile_groups: Dictionary[PackedScene, Array] = {}
+	var far_tile_groups: Dictionary[PackedScene, Array] = {}
 
-	# Avenues sit at every multiple of three tiles.
-	# Skip a few interior cross-segments inside merged superblocks (south freight yard & drydock)
-	# so the grid doesn't feel like a monotonous uniform checkerboard.
+	# Avenues run only on tract boundaries: the dense south is cut into 144 m tracts
+	# (anchored so the preserved core sits inside one road-free civic tract) and the
+	# middle/north belts into 288 m tracts. Park, yard and industrial interiors
+	# therefore get no crossroads and no in-grid streetlamps at all.
 	var road_cells := {}
-	for gx in range(-road_edge, road_edge + 1):
-		for gz in range(-road_edge, road_edge + 1):
-			var on_v := (gx % 3 == 0)
-			var on_h := (gz % 3 == 0)
+	for gx in range(-road_edge_x, road_edge_x + 1):
+		if gx % 3 != 0:
+			continue
+		for gz in range(-road_edge_north, road_edge_south + 1):
+			var kx := gx / 3
+			var kz := gz / 3
+			var on_v := _is_avenue(kx, _segment_tract(gz))
+			var on_h := gz % 3 == 0 and _is_avenue(kz, _segment_tract(gz))
 			if not (on_v or on_h):
-				continue
-			# Open superblock gaps: merge container yard (bx 1..2, bz 3), drydock (bx -4..-3, bz 3),
-			# north park (bx -1..0, bz -2), and refinery yard (bx -4..-3, bz -4).
-			if gx == 6 and gz > 9 and gz < 12:
-				continue
-			if gx == -9 and gz > 9 and gz < 12:
-				continue
-			if gx == -9 and gz > -12 and gz < -9:
-				continue
-			if gx == 0 and gz > -6 and gz < -3:
 				continue
 			road_cells[Vector2i(gx, gz)] = true
 
@@ -372,7 +462,9 @@ static func _build_roads(roads_node: Node3D, lamps: Array[Transform3D],
 				rot_y = 0.0
 
 		var tile_position := Vector3(gx * TILE_STEP, 0.0 if micro_ground else 0.017, gz * TILE_STEP)
-		var tiles: Array = tile_groups.get_or_add(scene, [])
+		# Full pavement inside the dense south; the far belts get the low-poly slab.
+		var detailed := gz >= SOUTH_SEGMENT_BZ * 3
+		var tiles: Array = (tile_groups if detailed else far_tile_groups).get_or_add(scene, [])
 		tiles.append(Transform3D(Basis(Vector3.UP, rot_y), tile_position))
 		spawn_points.append(Vector3(tile_position.x, 0.02, tile_position.z))
 
@@ -404,23 +496,31 @@ static func _build_roads(roads_node: Node3D, lamps: Array[Transform3D],
 			var group: Array = cars.get_or_add(model, [])
 			group.append(pose)
 
-	_build_road_layers(roads_node, tile_groups, micro_ground)
+	_build_road_layers(roads_node, tile_groups, far_tile_groups, micro_ground)
 	return spawn_points
 
 
-## Detailed tiles for the whole map in one MultiMesh per tile type. The authored asphalt and
-## sidewalk are replaced by flat quads (their textures are kept, planar UVs) because the kit
-## tiles carry 4,562 triangles per intersection, almost all of it sidewalk bevels; the paint,
-## gutters and markings keep their original geometry.
+## Detailed tiles for the whole map in one MultiMesh per tile type (plus the low-poly
+## far-belt tier). The authored asphalt and sidewalk are replaced by flat quads (their
+## textures are kept, planar UVs) because the kit tiles carry 4,562 triangles per
+## intersection, almost all of it sidewalk bevels; the paint, gutters and markings keep
+## their original geometry.
 static func _build_road_layers(roads_node: Node3D, tile_groups: Dictionary,
-		micro_ground: bool) -> void:
+		far_tile_groups: Dictionary, micro_ground: bool) -> void:
 	for scene: PackedScene in tile_groups:
 		var transforms: Array[Transform3D] = []
 		transforms.assign(tile_groups[scene])
-		var mesh := _road_tile_mesh(scene, micro_ground)
+		var mesh := _road_tile_mesh(scene, micro_ground, true)
 		if mesh != null:
 			_batch_mesh(roads_node, mesh, transforms,
 					"road/" + scene.resource_path.get_file().get_basename())
+	for scene: PackedScene in far_tile_groups:
+		var transforms: Array[Transform3D] = []
+		transforms.assign(far_tile_groups[scene])
+		var mesh := _road_tile_mesh(scene, micro_ground, false)
+		if mesh != null:
+			_batch_mesh(roads_node, mesh, transforms,
+					"road-far/" + scene.resource_path.get_file().get_basename())
 
 
 ## Road triangles below this area (20 cm², roughly a 4.5 cm equilateral) are invisible at
@@ -434,9 +534,11 @@ const ROAD_MIN_Y := -0.02
 
 ## Builds one draw-call tile mesh for a road tile type: every visible face is kept at its
 ## original position/UV, the sub-centimetre bevels, slab backs and buried faces are dropped,
-## and all surfaces sharing a material are merged into a single surface.
-static func _road_tile_mesh(scene: PackedScene, micro_ground: bool) -> ArrayMesh:
-	var key := "%s|%s" % [scene.resource_path, micro_ground]
+## and all surfaces sharing a material are merged into a single surface. The far-belt tier
+## (`detailed == false`) drops the pavement grid entirely — just the asphalt slab, paint and
+## markings — so the expanded north belt stays cheap.
+static func _road_tile_mesh(scene: PackedScene, micro_ground: bool, detailed: bool) -> ArrayMesh:
+	var key := "%s|%s|%s" % [scene.resource_path, micro_ground, detailed]
 	if _road_tile_meshes.has(key):
 		return _road_tile_meshes[key]
 	var prototype := scene.instantiate() as Node3D
@@ -459,6 +561,8 @@ static func _road_tile_mesh(scene: PackedScene, micro_ground: bool) -> ArrayMesh
 				_append_flat_slabs(groups, surface_material, true, local, micro_ground)
 				continue
 			if surface_name.contains("Formed_Concrete"):
+				if not detailed:
+					continue
 				# The pavement is rebuilt from its own top faces on a 1 m grid: the authored
 				# surface is 2,752 bevelled triangles per intersection and cannot be pruned
 				# without punching holes in the sidewalk.
@@ -828,7 +932,7 @@ static func _container_stack(layers: int, rng: RandomNumberGenerator) -> Array[T
 static func _add_lot_pad(pads: Dictionary[Material, Array], center: Vector3, zone: int) -> void:
 	var material_key := "historic_pad"
 	match zone:
-		ZONE_PARK:
+		ZONE_PARK, ZONE_MEADOW:
 			material_key = "grass"
 		ZONE_PLAZA:
 			material_key = "plaza"
@@ -845,6 +949,25 @@ static func _add_lot_pad(pads: Dictionary[Material, Array], center: Vector3, zon
 	var empty: Array[Transform3D] = []
 	var transforms: Array[Transform3D] = pads.get_or_add(_mats[material_key], empty)
 	transforms.append(Transform3D(Basis.IDENTITY, Vector3(center.x, -0.055, center.z)))
+
+
+static func _add_tract_pad(pads: Dictionary[Material, Array], center: Vector3, size: Vector2, zone: int) -> void:
+	# One big ground plate per open tract instead of a pad per 36 m block: the tract
+	# reads as a single plot with a thin green margin around it.
+	var material_key := "grass"
+	match zone:
+		ZONE_PLAZA:
+			material_key = "plaza"
+		ZONE_CONTAINERS, ZONE_BASIN:
+			material_key = "freight_pad"
+		ZONE_REFINERY:
+			material_key = "refinery_pad"
+		ZONE_HISTORIC:
+			material_key = "historic_pad"
+	var empty: Array[Transform3D] = []
+	var transforms: Array[Transform3D] = pads.get_or_add(_mats[material_key], empty)
+	var scale := Vector3(maxf(size.x - 10.0, 4.0) / 24.0, 1.0, maxf(size.y - 10.0, 4.0) / 24.0)
+	transforms.append(Transform3D(Basis.IDENTITY.scaled(scale), Vector3(center.x, -0.055, center.z)))
 
 
 static func _batch_lot_pads(parent: Node3D, pads: Dictionary[Material, Array], micro_ground: bool) -> void:
@@ -984,7 +1107,7 @@ static func _build_oldharbor_block(targets: Node3D, scenery: Node3D, center: Vec
 
 
 static func _build_container_block(targets: Node3D, scenery: Node3D, center: Vector3,
-		bx: int, bz: int, rng: RandomNumberGenerator, next_id: int, half_land: float) -> int:
+		bx: int, bz: int, rng: RandomNumberGenerator, next_id: int, south_edge: float) -> int:
 	# Painted yellow freight lane stripes
 	var stripe := _make_box(Vector3(21.5, 0.03, 0.35), center + Vector3(0.0, 0.03, 0.0), _mats["hazard_yellow"], false)
 	scenery.add_child(stripe)
@@ -1020,7 +1143,7 @@ static func _build_container_block(targets: Node3D, scenery: Node3D, center: Vec
 				TAU * 0.25 * float(posmod(bx + bz, 4)), 3.0)
 
 	# Add occasional tall port gantry crane straddling the freight yard (kept strictly inside land)
-	if bx % 2 == 0 and bz == 4 and center.z + 16.0 + 23.5 <= half_land - 2.0:
+	if bx % 2 == 0 and bz == 4 and center.z + 16.0 + 23.5 <= south_edge - 2.0:
 		scenery.add_child(_build_gantry_crane(center + Vector3(0.0, 0.02, 16.0), 0.0, bx == 0))
 	return next_id
 
@@ -1138,6 +1261,251 @@ static func _build_historic_block(targets: Node3D, center: Vector3, bx: int, bz:
 
 
 # ---------------------------------------------------------------------------
+# Expanded north belt: open meadows & the mid-harbour basin (港池)
+# ---------------------------------------------------------------------------
+
+
+## Tree meadow block for the sparse north belt: no fountain, no paths, just groves
+## so demolition runs stay readable and the segment keeps its open skyline.
+static func _build_meadow_block(scenery: Node3D, center: Vector3, bx: int, bz: int,
+		rng: RandomNumberGenerator, trees: Array[Transform3D], scales: Array[float],
+		micro_ground: bool) -> void:
+	var count := 4 + posmod(bx * 3 + bz * 5, 3)
+	for k in count:
+		var angle := TAU * float(k) / float(count) + rng.randf_range(-0.35, 0.35)
+		var radius := rng.randf_range(3.2, 10.4)
+		var tx: float = center.x + cos(angle) * radius
+		var tz: float = center.z + sin(angle) * radius
+		trees.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)), Vector3(tx, 0.02, tz)))
+		scales.append(rng.randf_range(0.78, 1.32))
+	# The occasional boulder cluster reads as fallow land from a distance.
+	if posmod(bx * 7 + bz * 11, 5) == 0:
+		var rock_material: Material = ground_detail(_mats["concrete_warm"]) if micro_ground else _mats["concrete_warm"]
+		scenery.add_child(_make_box(Vector3(3.2, 1.4, 2.4), center + Vector3(2.8, 0.7, -3.4), rock_material, false))
+		scenery.add_child(_make_box(Vector3(2.1, 1.0, 2.8), center + Vector3(-3.6, 0.5, 2.6), rock_material, false))
+
+
+## Builds one whole middle/north open tract. Every open kind fills its tract without
+## any interior street or streetlamp; avenues only run along the tract boundary.
+static func _build_tract(targets: Node3D, scenery: Node3D, rng: RandomNumberGenerator,
+		next_id: int, zone: int, center: Vector3, size: Vector2,
+		x_from: int, x_to: int, z_from: int, z_to: int,
+		trees: Array[Transform3D], scales: Array[float], micro_ground: bool) -> int:
+	match zone:
+		ZONE_BASIN:
+			return _build_harbor_basin(targets, scenery, rng, next_id, x_from, x_to, z_from, z_to)
+		ZONE_PARK:
+			_build_park_tract(scenery, center, size, rng, trees, scales, micro_ground)
+		ZONE_PLAZA:
+			_build_plaza_tract(scenery, center, size, rng, trees, scales, micro_ground)
+		ZONE_CONTAINERS:
+			return _build_container_tract(targets, scenery, rng, next_id, center, size)
+		ZONE_REFINERY:
+			return _build_industry_tract(targets, scenery, rng, next_id, x_from, x_to, z_from, z_to)
+		ZONE_HISTORIC:
+			return _build_residential_tract(targets, scenery, rng, next_id, x_from, x_to, z_from, z_to,
+					trees, scales)
+		ZONE_MEADOW:
+			_build_meadow_tract(scenery, center, size, rng, trees, scales)
+	return next_id
+
+
+## A whole-tract park: one promenade ring, one central pond and open lawns. The ring
+## never crosses itself, so the park reads as one open district instead of a grid.
+static func _build_park_tract(scenery: Node3D, center: Vector3, size: Vector2,
+		rng: RandomNumberGenerator, trees: Array[Transform3D], scales: Array[float],
+		micro_ground: bool) -> void:
+	var half := size * 0.5
+	var promenade: Material = ground_detail(_mats["plaza"]) if micro_ground else _mats["plaza"]
+	var run_x := Vector3(maxf(size.x - 72.0, 20.0), 0.05, 3.6)
+	for z: float in [-half.y + 18.0, half.y - 18.0]:
+		scenery.add_child(_make_box(run_x, center + Vector3(0.0, 0.03, z), promenade, false))
+	var run_z := Vector3(3.6, 0.05, maxf(size.y - 72.0, 20.0))
+	for x: float in [-half.x + 18.0, half.x - 18.0]:
+		scenery.add_child(_make_box(run_z, center + Vector3(x, 0.03, 0.0), promenade, false))
+	var pond := minf(size.x, size.y) * 0.11
+	scenery.add_child(_make_cyl(pond * 1.14, pond * 1.2, 0.5, center + Vector3(0.0, 0.26, 0.0),
+			_mats["concrete_light"], false))
+	scenery.add_child(_make_cyl(pond, pond, 0.4, center + Vector3(0.0, 0.3, 0.0),
+			_mats["fountain_water"], false))
+	var count := int(size.x * size.y / 1400.0)
+	for i in count:
+		var tx := center.x + rng.randf_range(-half.x + 14.0, half.x - 14.0)
+		var tz := center.z + rng.randf_range(-half.y + 14.0, half.y - 14.0)
+		if absf(tx - center.x) < pond * 2.4 and absf(tz - center.z) < pond * 2.4:
+			continue
+		trees.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)), Vector3(tx, 0.02, tz)))
+		scales.append(rng.randf_range(0.8, 1.4))
+
+
+## A whole-tract civic plaza: one broad inlay, a centrepiece and corner planters.
+static func _build_plaza_tract(scenery: Node3D, center: Vector3, size: Vector2,
+		rng: RandomNumberGenerator, trees: Array[Transform3D], scales: Array[float],
+		micro_ground: bool) -> void:
+	var inlay_y := -0.028 if micro_ground else 0.03
+	var material: Material = ground_detail(_mats["concrete_warm"]) if micro_ground else _mats["concrete_warm"]
+	scenery.add_child(_make_box(Vector3(maxf(size.x - 90.0, 16.0), 0.06, maxf(size.y - 90.0, 16.0)),
+			center + Vector3.UP * inlay_y, material, false))
+	scenery.add_child(_make_box(Vector3(5.2, 0.8, 5.2), center + Vector3(0.0, 0.4, 0.0),
+			_mats["concrete_light"], false))
+	scenery.add_child(_make_box(Vector3(1.7, 9.0, 1.7), center + Vector3(0.0, 5.0, 0.0),
+			_mats["concrete_warm"], true))
+	for qx: float in [-0.35, 0.35]:
+		for qz: float in [-0.35, 0.35]:
+			var at := center + Vector3(size.x * qx, 0.02, size.y * qz)
+			_add_kit_scenery(scenery, "suburban/planter", at, rng.randf_range(0.0, TAU), KIT_SCALE_PLANTER)
+			trees.append(Transform3D(Basis.IDENTITY, at + Vector3.UP * 2.1))
+			scales.append(1.05)
+
+
+## A whole-tract freight yard: stacked boxes on wide open lanes, plus a crane pair.
+static func _build_container_tract(targets: Node3D, scenery: Node3D, rng: RandomNumberGenerator,
+		next_id: int, center: Vector3, size: Vector2) -> int:
+	var lane_x := 36.0
+	var lane_z := 42.0
+	var cols := maxi(2, int((size.x - 30.0) / lane_x))
+	var rows := maxi(2, int((size.y - 30.0) / lane_z))
+	for ix in cols:
+		for iz in rows:
+			var x := center.x - (cols - 1) * lane_x * 0.5 + ix * lane_x
+			var z := center.z - (rows - 1) * lane_z * 0.5 + iz * lane_z
+			if posmod(ix * 3 + iz * 5, 5) == 0:
+				_add_kit_scenery(scenery, CONTAINER_PILES[posmod(ix + iz, CONTAINER_PILES.size())],
+						Vector3(x, 0.02, z), rng.randf_range(0.0, TAU), 4.0)
+				continue
+			var layers := rng.randi_range(2, 4)
+			var spec: String = CONTAINER_MODELS[posmod(ix * 7 + iz * 3, CONTAINER_MODELS.size())]
+			_spawn_kit_building(targets, "YardStack_%02d" % next_id, Vector3(x, 0.02, z),
+					0.0 if iz % 2 == 0 else PI * 0.5, Vector3(19.0, 26.0, 19.0), spec,
+					KIT_SCALE_CONTAINER, "containers", Color("#9a533b"), _container_stack(layers, rng))
+			next_id += 1
+	for cx: float in [-0.28, 0.28]:
+		scenery.add_child(_build_gantry_crane(
+				center + Vector3(size.x * cx, 0.02, size.y * 0.5 - 12.0), PI, cx < 0.0))
+	return next_id
+
+
+## A whole-tract industrial park: large plants spread over the blocks with loading
+## yards between them and no street cutting through the tract.
+static func _build_industry_tract(targets: Node3D, scenery: Node3D, rng: RandomNumberGenerator,
+		next_id: int, x_from: int, x_to: int, z_from: int, z_to: int) -> int:
+	for bz in range(z_from, z_to):
+		for bx in range(x_from, x_to):
+			var center := Vector3(bx * BLOCK_STEP + 18.0, 0.0, bz * BLOCK_STEP + 18.0)
+			next_id = _build_refinery_block(targets, scenery, center, bx, bz, rng, next_id)
+	return next_id
+
+
+## A whole-tract residential quarter: one house per block (36 m apart) with garden
+## trees, far airier than the old 11 m pairs inside a single 36 m block.
+static func _build_residential_tract(targets: Node3D, scenery: Node3D, rng: RandomNumberGenerator,
+		next_id: int, x_from: int, x_to: int, z_from: int, z_to: int,
+		trees: Array[Transform3D], scales: Array[float]) -> int:
+	var ruin_palette: Array[Color] = [Color("#8d7a63"), Color("#7f6f5a"), Color("#77827f")]
+	for bz in range(z_from, z_to):
+		for bx in range(x_from, x_to):
+			if posmod(bx * 5 + bz * 3, 8) == 0:
+				continue
+			var center := Vector3(bx * BLOCK_STEP + 18.0, 0.0, bz * BLOCK_STEP + 18.0)
+			var spec: String = SUBURBAN_HOUSES[posmod(bx * 5 + bz * 3, SUBURBAN_HOUSES.size())]
+			var rot := PI * 0.5 if posmod(bx + bz, 2) == 0 else 0.0
+			_spawn_kit_building(targets, "Suburban_%02d" % next_id, center + Vector3(0.0, 0.02, 0.0),
+					rot, Vector3(14.0, 16.0, 14.0), spec, 11.0, "suburban",
+					ruin_palette[posmod(bx + bz, 3)])
+			next_id += 1
+			for i in 2:
+				var angle := TAU * (float(i) + rng.randf_range(0.0, 0.5)) / 2.0
+				trees.append(Transform3D(Basis.IDENTITY, center
+						+ Vector3(cos(angle), 0.0, sin(angle)) * rng.randf_range(10.5, 14.0)
+						+ Vector3.UP * 0.02))
+				scales.append(rng.randf_range(0.9, 1.25))
+	return next_id
+
+
+## A whole-tract tree meadow separating the industrial and residential belts.
+static func _build_meadow_tract(scenery: Node3D, center: Vector3, size: Vector2,
+		rng: RandomNumberGenerator, trees: Array[Transform3D], scales: Array[float]) -> void:
+	var half := size * 0.5
+	var count := int(size.x * size.y / 900.0)
+	for i in count:
+		var tx := center.x + rng.randf_range(-half.x + 10.0, half.x - 10.0)
+		var tz := center.z + rng.randf_range(-half.y + 10.0, half.y - 10.0)
+		trees.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)), Vector3(tx, 0.02, tz)))
+		scales.append(rng.randf_range(0.75, 1.35))
+	var rock_material: Material = _mats["concrete_warm"]
+	for i in 3:
+		var at := center + Vector3(rng.randf_range(-half.x, half.x) * 0.8, 0.0,
+				rng.randf_range(-half.y, half.y) * 0.8)
+		scenery.add_child(_make_box(Vector3(rng.randf_range(2.4, 4.2), rng.randf_range(0.8, 1.6),
+				rng.randf_range(2.0, 3.4)), at + Vector3.UP * 0.5, rock_material, false))
+
+
+## The mid-belt harbour basin: the north half of its tract is open water with quay
+## walls, two working piers and moored boats; the south half is an open quay container
+## yard. Giants wade the shallow water exactly like the shipyard drydock.
+static func _build_harbor_basin(targets: Node3D, scenery: Node3D,
+		rng: RandomNumberGenerator, next_id: int, x_from: int, x_to: int,
+		z_from: int, z_to: int) -> int:
+	var west := x_from * BLOCK_STEP
+	var east := x_to * BLOCK_STEP
+	var north := z_from * BLOCK_STEP
+	var south := z_to * BLOCK_STEP
+	var mid := (north + south) * 0.5
+	var water_len := mid - north
+	var water := _make_box(Vector3(east - west, 0.25, water_len),
+			Vector3((west + east) * 0.5, 0.05, (north + mid) * 0.5), _mats["drydock_water"], false)
+	scenery.add_child(water)
+
+	# Perimeter quay walls on the water edges only.
+	for z_edge: float in [north + 0.7, mid - 0.7]:
+		scenery.add_child(_make_box(Vector3(east - west + 3.0, 0.85, 1.4),
+				Vector3((west + east) * 0.5, 0.42, z_edge), _mats["concrete_light"], false))
+	for x_edge: float in [west + 0.7, east - 0.7]:
+		scenery.add_child(_make_box(Vector3(1.4, 0.85, water_len),
+				Vector3(x_edge, 0.42, (north + mid) * 0.5), _mats["concrete_light"], false))
+
+	# Two working piers across the water with mooring posts.
+	var pier_xs: Array[float] = [west + (east - west) * 0.33, west + (east - west) * 0.67]
+	for pier_x: float in pier_xs:
+		scenery.add_child(_make_box(Vector3(9.0, 0.5, maxf(water_len - 10.0, 12.0)),
+				Vector3(pier_x, 0.25, (north + mid) * 0.5), _mats["concrete_light"], false))
+		for pz: float in [north + 8.0, mid - 8.0]:
+			scenery.add_child(_make_cyl(0.35, 0.4, 1.1,
+					Vector3(pier_x, 0.8, pz), _mats["steel_dark"], false))
+
+	# Moored hulls along the piers.
+	for i in 4:
+		var pier_x: float = pier_xs[i % 2]
+		var side := -1.0 if i < 2 else 1.0
+		var boat_spec: String = DRYDOCK_BOATS[i % DRYDOCK_BOATS.size()]
+		var pose_z: float = (north + mid) * 0.5 + side * (10.0 + float(i) * 6.5)
+		var yaw := PI * 0.5 if i % 3 == 0 else 0.0
+		_add_kit_scenery(scenery, boat_spec, Vector3(pier_x + side * 6.4, -0.3, pose_z), yaw, KIT_SCALE_BOAT)
+
+	# Open quay yard south of the water: crane pair and container rows with wide lanes.
+	for crane_x: float in [west + (east - west) * 0.3, west + (east - west) * 0.7]:
+		scenery.add_child(_build_gantry_crane(Vector3(crane_x, 0.02, mid + 9.0), PI,
+				crane_x < (west + east) * 0.5))
+	for ix in 4:
+		for iz in 2:
+			var stack_x: float = west + 24.0 + ix * ((east - west - 48.0) / 3.0)
+			var stack_z: float = mid + 34.0 + iz * 42.0
+			if stack_z > south - 20.0:
+				continue
+			if iz == 1 and posmod(ix, 2) == 1:
+				_add_kit_scenery(scenery, CONTAINER_PILES[posmod(ix, CONTAINER_PILES.size())],
+						Vector3(stack_x, 0.02, stack_z), rng.randf_range(0.0, TAU), 4.0)
+				continue
+			var layers := rng.randi_range(2, 3)
+			var spec: String = CONTAINER_MODELS[posmod(int(stack_x), CONTAINER_MODELS.size())]
+			_spawn_kit_building(targets, "BasinContainers_%02d" % next_id,
+					Vector3(stack_x, 0.02, stack_z), 0.0, Vector3(19.0, 26.0, 19.0), spec,
+					KIT_SCALE_CONTAINER, "containers", Color("#9a533b"), _container_stack(layers, rng))
+			next_id += 1
+	return next_id
+
+
+# ---------------------------------------------------------------------------
 # Desktop Diorama Wood Frame, Waterfront Quays, Cranes & Landmarks
 # ---------------------------------------------------------------------------
 
@@ -1146,36 +1514,43 @@ static func sandbox_frame_depth(half_land: float) -> float:
 
 
 ## Builds the wooden frame and solid tray skirt aligned to the bedroom desk top.
-static func _build_sandbox_frame(district: Node3D, half_land: float) -> void:
-	if half_land <= 0.25:
+## The tray follows the rectangular footprint: rails hug all four mesh edges.
+static func _build_sandbox_frame(district: Node3D, half_width: float,
+		south_edge: float, north_edge: float) -> void:
+	if half_width <= 0.25:
 		return
-	var frame_w := clampf(half_land * 0.056, 0.05, 40.0)
-	var lip_h := clampf(half_land * 0.011, 0.02, 8.0)
-	var base_depth := sandbox_frame_depth(half_land)
-	var overlap := minf(0.6, half_land * 0.05)
-	var inner := half_land - overlap
-	var outer := half_land + frame_w
-	var rail_w := outer - inner
+	var frame_w := clampf(half_width * 0.056, 0.05, 40.0)
+	var lip_h := clampf(half_width * 0.011, 0.02, 8.0)
+	var base_depth := sandbox_frame_depth(half_width)
+	var overlap := minf(0.6, half_width * 0.05)
+	var inner_x := half_width - overlap
+	var inner_south := south_edge - overlap
+	var inner_north := north_edge + overlap
+	var outer_x := half_width + frame_w
+	var outer_north := north_edge - frame_w
+	var outer_south := south_edge + frame_w
+	var rail_wx := outer_x - inner_x
+	var rail_wz := frame_w
 	var rail_h := lip_h + base_depth
 	var rail_cy := (lip_h - base_depth) * 0.5
-	var full_span := outer * 2.0
 
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	# North & South wooden frame rails (full outer span across corners)
-	var ns_size := Vector3(full_span, rail_h, rail_w)
-	_append_box(st, ns_size, Vector3(0.0, rail_cy, -(inner + rail_w * 0.5)))
-	_append_box(st, ns_size, Vector3(0.0, rail_cy, inner + rail_w * 0.5))
+	var ns_size := Vector3(outer_x * 2.0, rail_h, rail_wz)
+	_append_box(st, ns_size, Vector3(0.0, rail_cy, outer_north + rail_wz * 0.5))
+	_append_box(st, ns_size, Vector3(0.0, rail_cy, outer_south - rail_wz * 0.5))
 	# West & East wooden frame rails (between north/south inner edges)
-	var we_size := Vector3(rail_w, rail_h, inner * 2.0)
-	_append_box(st, we_size, Vector3(-(inner + rail_w * 0.5), rail_cy, 0.0))
-	_append_box(st, we_size, Vector3(inner + rail_w * 0.5, rail_cy, 0.0))
+	var inner_z_span := inner_south - inner_north
+	var we_size := Vector3(rail_wx, rail_h, inner_z_span)
+	_append_box(st, we_size, Vector3(-(inner_x + rail_wx * 0.5), rail_cy, (inner_north + inner_south) * 0.5))
+	_append_box(st, we_size, Vector3(inner_x + rail_wx * 0.5, rail_cy, (inner_north + inner_south) * 0.5))
 	# Solid underside baseplate closing the tray bottom flush against the desk surface
 	var base_top := -0.42
 	if base_top > -base_depth + 0.02:
 		var plate_h := base_top + base_depth
-		_append_box(st, Vector3(inner * 2.0, plate_h, inner * 2.0),
-				Vector3(0.0, -base_depth + plate_h * 0.5, 0.0))
+		_append_box(st, Vector3(inner_x * 2.0, plate_h, inner_z_span),
+				Vector3(0.0, -base_depth + plate_h * 0.5, (inner_north + inner_south) * 0.5))
 
 	var mesh := st.commit()
 	mesh.surface_set_material(0, CityNightLights.shadowed_surface_material(_mats["sandbox_wood"]))
@@ -1215,46 +1590,63 @@ static func _append_box(st: SurfaceTool, size: Vector3, center: Vector3) -> void
 
 
 static func _build_seawalls_and_maritime(bollards: Array[Transform3D],
-		half_land: float) -> void:
+		half_width: float, south_edge: float, north_edge: float) -> void:
 	# Keep on-land perimeter bollards; offshore ships, ocean liners, buoys and sea rocks are
-	# omitted so the 1,418 m city sits cleanly inside its desktop sandbox frame with zero
-	# geometry spilling over the bedroom desk.
-	var pos := -half_land + 14.0
-	while pos <= half_land - 14.0:
+	# omitted so the city sits cleanly inside its desktop sandbox frame with zero geometry
+	# spilling over the bedroom desk.
+	var pos := north_edge + 14.0
+	while pos <= south_edge - 14.0:
 		for side: float in [-1.0, 1.0]:
-			var edge := (half_land - 1.8) * side
+			var edge := (half_width - 1.8) * side
 			bollards.append(Transform3D(Basis.IDENTITY, Vector3(pos, 0.02, edge)))
 			bollards.append(Transform3D(Basis.IDENTITY, Vector3(edge, 0.02, pos)))
+		pos += 24.0
+	pos = -half_width + 14.0
+	while pos <= half_width - 14.0:
+		for edge: float in [south_edge - 1.8, north_edge + 1.8]:
+			bollards.append(Transform3D(Basis.IDENTITY, Vector3(pos, 0.02, edge)))
 		pos += 24.0
 
 
 static func _build_waterfront_quays(targets: Node3D, scenery: Node3D,
-		rng: RandomNumberGenerator, next_id: int, half_land: float) -> void:
-	# East & South quay aprons feature iconic tall gantry cranes & waterfront container rows.
-	# Cranes face INWARD over the yard so their 23 m cantilever booms stay strictly inside
-	# `half_land` and never poke past the miniature sandbox wood frame.
-	var play_edge := half_land - 5.0
+		rng: RandomNumberGenerator, next_id: int, half_width: float,
+		south_edge: float, north_edge: float) -> int:
+	# East, South and North quay aprons feature iconic tall gantry cranes & waterfront
+	# container rows. Cranes face INWARD over the yard so their 23 m cantilever booms stay
+	# strictly inside the land and never poke past the miniature sandbox wood frame.
+	var play_edge := half_width - 5.0
 	var crane_inset := 14.0
-	if half_land > crane_inset + 24.0:
+	if half_width > crane_inset + 24.0:
+		# East edge (+X): booms point -X (west, inland).
+		for z_pos: float in [-72.0, 48.0]:
+			if absf(z_pos) + 8.0 <= south_edge - 8.0:
+				scenery.add_child(_build_gantry_crane(
+						Vector3(half_width - crane_inset, 0.02, z_pos), -PI * 0.5, z_pos > 0.0))
+		# South edge (+Z, beside Yumeka): booms point -Z (north, inland).
 		for x_pos: float in [-96.0, 24.0, 108.0]:
 			if absf(x_pos) + 8.0 <= play_edge:
 				scenery.add_child(_build_gantry_crane(
-						Vector3(x_pos, 0.02, half_land - crane_inset), PI, x_pos > 0.0))
-		for z_pos: float in [-72.0, 48.0]:
-			if absf(z_pos) + 8.0 <= play_edge:
+						Vector3(x_pos, 0.02, south_edge - crane_inset), PI, x_pos > 0.0))
+		# North rim (-Z): booms point +Z (south, inland) over the new industrial belt.
+		for x_pos: float in [-108.0, -24.0, 96.0]:
+			if absf(x_pos) + 8.0 <= play_edge:
 				scenery.add_child(_build_gantry_crane(
-						Vector3(half_land - crane_inset, 0.02, z_pos), -PI * 0.5, z_pos > 0.0))
+						Vector3(x_pos, 0.02, north_edge + crane_inset), 0.0, x_pos < 0.0))
 
-	# Additional waterfront destructible container stacks on the south apron
-	for x_pos: float in [-144.0, -48.0, 64.0, 152.0]:
-		if absf(x_pos) + 7.25 > play_edge:
-			continue
-		var layers := rng.randi_range(2, 3)
-		var spec: String = CONTAINER_MODELS[posmod(int(x_pos), CONTAINER_MODELS.size())]
-		_spawn_kit_building(targets, "QuayContainers_%02d" % next_id,
-				Vector3(x_pos, 0.02, half_land - 12.0), 0.0, Vector3(19.0, 26.0, 19.0), spec,
-				KIT_SCALE_CONTAINER, "containers", Color("#9a533b"), _container_stack(layers, rng))
-		next_id += 1
+	# Additional waterfront destructible container stacks on the south and north aprons
+	for apron in [[south_edge - 12.0, [-144.0, -48.0, 64.0, 152.0]],
+			[north_edge + 12.0, [-152.0, -64.0, 48.0, 144.0]]]:
+		var apron_z: float = apron[0]
+		for x_pos: float in apron[1]:
+			if absf(x_pos) + 7.25 > play_edge:
+				continue
+			var layers := rng.randi_range(2, 3)
+			var spec: String = CONTAINER_MODELS[posmod(int(x_pos), CONTAINER_MODELS.size())]
+			_spawn_kit_building(targets, "QuayContainers_%02d" % next_id,
+					Vector3(x_pos, 0.02, apron_z), 0.0, Vector3(19.0, 26.0, 19.0), spec,
+					KIT_SCALE_CONTAINER, "containers", Color("#9a533b"), _container_stack(layers, rng))
+			next_id += 1
+	return next_id
 
 
 static func _add_lighthouse(targets: Node3D, at: Vector3) -> void:

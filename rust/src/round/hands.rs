@@ -391,6 +391,20 @@ impl HarborRound {
                 HandTarget::Giant(other) if other > index => later.get_mut(other - index - 1),
                 _ => None,
             };
+            // A telegraphed desk hazard outranks a building swing: AI actors abort
+            // mid-swing and release whatever they hold instead of finishing it.
+            if actor.index != 0 {
+                let position = actor.body.get_global_position();
+                let radius = self.actor_radius(actor);
+                let covered = self.hazard_warnings.iter().any(|&(_, center, hazard_radius)| {
+                    horizontal(center - position).length() <= hazard_radius + radius
+                });
+                if covered {
+                    self.release_hand_target(&mut attack, rival);
+                    actor.body.call("finish_hand_action", &[]);
+                    continue;
+                }
+            }
             self.advance_hand_attack(actor, rival, &mut attack, dt);
             if attack.progress < 1.0 {
                 actor.hand_attack = Some(attack);

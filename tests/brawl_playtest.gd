@@ -159,18 +159,6 @@ func _check_opening_spacing() -> void:
 				"Brawl openings start %d: the giants are %.0f m apart" % [attempt, spacing])
 		_game.show_menu()
 
-	# A tiny map cannot honour 80 m, so the opening still has to happen.
-	seed(20261128)
-	_save({"random_start": true, "giant_count": 2, "start_min_height": 12.0,
-			"start_max_height": 12.0, "map_side": 180})
-	_game.start_brawl()
-	var tiny: Array[Dictionary] = _round().growth_actors()
-	var tiny_spacing := _distance_on_ground(
-			_round().get_node("Giant").position, _round().get_node("OtherGiants/Giant2").position)
-	_check(tiny.size() == 2 and tiny_spacing > 0.0,
-			"A map too tight for the opening spacing still spawns both giants (%.0f m)" % tiny_spacing)
-	_game.show_menu()
-
 
 ## Respawns come back inside the configured 15-30 m window, and a kill drops its coin on
 ## the defeated body so the spot of the fight - not the winner's feet - pays out.
@@ -248,7 +236,7 @@ func _check_wide_random_start() -> void:
 
 
 func _check_demolition() -> void:
-	_save({"giant_count": 1, "giant_height": 3.0, "building_growth_rate": 1.0})
+	_save({"giant_count": 1, "giant_height": 3.0, "building_score_rate": 1.0})
 	var ui := _game.get_node("Interface")
 	for entry in ["HarborEntry", "BrawlMode"]:
 		(ui.find_child(entry, true, false) as BaseButton).pressed.emit()
@@ -333,8 +321,9 @@ func _check_combat() -> void:
 		_check(rival.collision_layer == 0 and round.snapshot().giant_kills == 1,
 				"The %.0f m attacker defeats one rival" % height)
 		await _ticks(32)
-		_check(is_equal_approx(round.snapshot().giant_height, height * 1.5),
-				"The kill adds half the other giant's height")
+		_check(is_equal_approx(float(round.snapshot().score), 10.0)
+				and is_equal_approx(round.snapshot().giant_height, height),
+				"The kill banks the victim's tier purse (10) without changing the body height")
 		var expected_coins := 1 if height == 50.0 else 0
 		_check(coins.get_child_count() == expected_coins, "A %.0f m kill drops %d coins" % [height, expected_coins])
 		if height < 50.0 or coins.get_child_count() != 1:
@@ -363,12 +352,13 @@ func _check_combat() -> void:
 				"Respawn chooses a point outside both living giants' search ranges when one exists")
 		rival.position = coin.position + Vector3.UP * 0.01
 		await _ticks(40)
-		_check(coins.get_child_count() == 0 and is_equal_approx(round.growth_actors()[1].height, respawn.height + 0.5),
-				"The smaller giant gains the stored 0.5 m from the attacker's pre-kill height")
+		_check(coins.get_child_count() == 0
+				and float(round.growth_actors()[1].coin_value) > 0.4,
+				"The smaller giant banks the kill coin's score purse from the attacker's pre-kill height")
 
 
 func _check_crowded_respawn() -> void:
-	_save({"map_side": 360, "giant_count": 5, "giant_height": 50.0,
+	_save({"giant_count": 5, "giant_height": 50.0,
 			"base_attack": 200.0, "respawn_delay": 0.5})
 	_game.start_brawl()
 	var round := _round()
@@ -399,14 +389,14 @@ func _check_crowded_respawn() -> void:
 		await physics_frame
 	var actors: Array[Dictionary] = round.growth_actors()
 	var has_body_clearance := true
-	var inside_search_range := false
+	var away_from_all := true
 	for index in survivors.size():
 		var survivor_height: float = actors[0 if index == 0 else index + 1].height
 		var distance := _distance_on_ground(rival.position, survivors[index].position)
-		inside_search_range = inside_search_range or distance < 150.0
+		away_from_all = away_from_all and distance > 150.0
 		has_body_clearance = has_body_clearance and distance > 2.9 * (survivor_height + actors[1].height) / GIANT_HEIGHT
-	_check(rival.collision_layer == 4 and inside_search_range and has_body_clearance,
-			"Full search coverage still allows a physically clear respawn")
+	_check(rival.collision_layer == 4 and away_from_all and has_body_clearance,
+			"The respawn spreads past every living giant's search range with body clearance")
 
 
 func coins_left(round: Node) -> int:
@@ -419,7 +409,7 @@ func _distance_on_ground(a: Vector3, b: Vector3) -> float:
 
 func _check_upward_footfall_damage() -> void:
 	_save({"random_start": true, "start_min_height": 18.0, "start_max_height": 28.0,
-			"giant_speed": 2.0, "base_attack": 5.0, "map_side": 360})
+			"giant_speed": 2.0, "base_attack": 5.0})
 	var round: Node
 	var actors: Array[Dictionary]
 	for run_seed in [309, 310, 311, 312, 313, 314]:
@@ -506,7 +496,7 @@ func _check_giants_pass() -> void:
 	for ignore_ratio in [10.0, 3.0]:
 		_save({"random_start": true, "start_min_height": 4.0, "start_max_height": 130.0,
 				"giant_speed": 2.0, "base_health": 300.0, "base_attack": 1.0,
-				"rival_ignore_ratio": ignore_ratio, "map_side": 360})
+				"rival_ignore_ratio": ignore_ratio})
 		var round: Node
 		var actors: Array[Dictionary]
 		var ratio := 0.0

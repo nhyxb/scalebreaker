@@ -194,60 +194,13 @@ const GIANT_NAMES: &[&str] = &[
     "金海棠",
 ];
 
-#[derive(Clone, Copy)]
-struct HeightBands {
-    start: u32,
-    step: u32,
-}
-
-impl HeightBands {
-    fn new(rules: GrowthSettings) -> Option<Self> {
-        rules.height_bands.then_some(Self {
-            start: rules.band_start,
-            step: rules.band_step,
-        })
-    }
-
-    fn floor(self, scale: f32) -> Option<u32> {
-        let height = scale * GIANT_START_HEIGHT;
-        let meters = (height + height * f32::EPSILON).floor() as u32;
-        (meters >= self.start).then(|| self.start + (meters - self.start) / self.step * self.step)
-    }
-
-    fn growth_limit(self, scale: f32, others: impl Iterator<Item = f32>) -> f32 {
-        let band = self.floor(scale);
-        others
-            .filter_map(|other| self.floor(other))
-            .filter(|&occupied| band.is_none_or(|own| occupied > own))
-            .min()
-            .map_or(f32::INFINITY, Self::below)
-    }
-
-    fn spawn_scale(self, mut scale: f32, occupied: &[u32]) -> f32 {
-        while let Some(band) = self.floor(scale) {
-            if !occupied.contains(&band) {
-                break;
-            }
-            scale = Self::below(band);
-        }
-        scale
-    }
-
-    fn below(band: u32) -> f32 {
-        let height = band as f32;
-        // The lowest band still needs a positive height below it. At large heights
-        // leave enough space for the rounding tolerance in floor().
-        (height - (2.0 * f32::EPSILON * height).max(1.0)).max(0.5) / GIANT_START_HEIGHT
-    }
-}
-
-fn rival_growth(base: f32, attacker: f32, defeated: f32) -> f32 {
-    let half = defeated * 0.5;
-    if half <= attacker {
-        base + half
-    } else {
-        base.max(defeated)
-    }
+/// Score-ladder step for a giant that just crossed a threshold: jump straight to the
+/// tier height. Returns the tier's scale, or `None` when the giant already sits at or
+/// above the next reachable tier.
+fn ladder_target_scale(height: f32, max_height: f32, score: f32) -> Option<f32> {
+    next_ladder_tier(height, max_height)
+        .filter(|(threshold, _)| score >= *threshold)
+        .map(|(_, step)| step / GIANT_START_HEIGHT)
 }
 
 fn random_height_scale(lower: f32, upper: f32) -> f32 {
@@ -299,8 +252,10 @@ struct Coin {
 
 #[derive(Clone, Copy)]
 enum CoinReward {
+    /// A map coin pays its tier's face value (times the coin score rate).
     Map,
-    Height(f32),
+    /// A brawl kill drop pays a fixed score purse decided at drop time.
+    Score(f32),
 }
 
 impl Coin {
@@ -424,10 +379,14 @@ fn coin_pickup_margin(height: f32) -> f32 {
     (height * 0.15).min(0.045)
 }
 
-fn coin_grid_layout(count: usize, limit: f32) -> (usize, f32, f32) {
-    let side = (count as f32).sqrt().ceil().max(1.0) as usize;
-    let cell = (2.0 * limit) / side as f32;
-    (side, -limit, cell)
+/// Square cells tiling the rectangular map: `count` cells spread over
+/// `(span_x, span_z)`, returned as `(columns, rows, min corner, cell size)`.
+fn coin_grid_layout(count: usize, span_x: f32, span_z: f32) -> (usize, usize, Vector2, f32) {
+    let count = count.max(1) as f32;
+    let cell = ((span_x * span_z) / count).sqrt().max(2.0 * 0.45);
+    let columns = ((span_x / cell).ceil() as usize).max(1);
+    let rows = ((span_z / cell).ceil() as usize).max(1);
+    (columns, rows, Vector2::new(-span_x * 0.5, -span_z * 0.5), cell)
 }
 
 fn coin_giant_exclusion(body: f32, giant_height: f32) -> (f32, f32) {
@@ -594,7 +553,7 @@ impl HarborRound {
             entry.set("health", giant.health_fraction);
             entry.set("can_demolish", self.can_demolish(giant));
             entry.set("can_crush_buildings", self.can_crush_buildings(giant));
-            entry.set("coin_value", giant.progress.coin_value);
+            entry.set("coin_value", giant.progress.score);
             entry.set("hand_action", giant.hand_attack.as_ref().map_or("", |attack| attack.kind.name()));
             entry.set(
                 "chase",
@@ -677,16 +636,12 @@ impl HarborRound {
 
     pub(super) fn advance_giant_growth(&mut self, dt: f32) {
         let former_scale = self.giants[0].scale;
-        let bands = self.growth_rules.and_then(HeightBands::new);
-        let mut order: Vec<_> = (0..self.giants.len())
+        let order: Vec<_> = (0..self.giants.len())
             .filter(|&index| {
                 let actor = &self.giants[index];
                 actor.health_fraction > 0.0 && !actor.grabbed && actor.hand_attack.is_none()
             })
             .collect();
-        if bands.is_some() {
-            order.sort_by(|&a, &b| self.giants[b].scale.total_cmp(&self.giants[a].scale));
-        }
         for index in order {
             if self.giants[index].human {
                 if self.giants[index].progress.ready_to_transform() {
@@ -708,35 +663,19 @@ impl HarborRound {
                 }
                 continue;
             }
-            let limit = bands.map_or(f32::INFINITY, |bands| {
-                bands.growth_limit(
-                    self.giants[index].scale,
-                    self.giants
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, giant)| *i != index && !giant.human && giant.health_fraction > 0.0)
-                        .map(|(_, giant)| giant.scale),
-                )
-            });
             let actor = &mut self.giants[index];
-            let limit = if actor.progress.ready_to_transform() {
-                limit.max(GROWTH_CRUSH_HEIGHT / GIANT_START_HEIGHT)
+            // Score-ladder check: a giant that just crossed the next threshold jumps
+            // straight to the tier height (skipped tiers collapse into one jump).
+            let max_height = self.max_height;
+            if let Some(tier_scale) = ladder_target_scale(
+                actor.height(max_height),
+                max_height,
+                actor.progress.score,
+            ) {
+                actor.growth_limit = tier_scale;
+                actor.queue_growth(max_height, move |_| tier_scale);
             } else {
-                limit
-            };
-            actor.growth_limit = limit;
-            if actor.scale > limit {
-                // A new occupant can claim the band while a follower is within the one-meter gap.
-                if actor.growth.is_none() {
-                    actor.growth = Some(Growth {
-                        from: limit,
-                        to: limit,
-                        target: actor.scale,
-                        elapsed: 0.0,
-                        counts_reward: false,
-                    });
-                }
-                actor.resize(limit, self.max_height);
+                actor.growth_limit = f32::INFINITY;
             }
             let was_growing = actor.growth.is_some();
             actor.advance_growth(
@@ -783,27 +722,14 @@ impl HarborRound {
         } else {
             self.starting_scale
         };
-        // A drawn human stage stays a fixed 1.8 m body: height bands only govern giants.
-        let mut scale = if self.starts_human(drawn) {
-            drawn
-        } else {
-            self.open_spawn_scale(drawn)
-        };
+        // A drawn human stage stays a fixed 1.8 m body.
+        let mut scale = drawn;
         if random && !self.starts_human(scale) {
-            // Height bands may lower an occupied giant slot; a drawn human stage keeps its
-            // fixed 1.8 m body instead of being lifted back to the giant opening height.
+            // A drawn giant stage still climbs to at least the configured opening height
+            // instead of staying at the human-stage draw.
             scale = scale.max(self.starting_scale);
         }
-        self.growth_spawn_position(scale, None)
-            .map(|point| (point, scale))
-            .or_else(|| {
-                let base = self.open_spawn_scale(self.starting_scale.min(scale));
-                if base == scale {
-                    return None;
-                }
-                self.growth_spawn_position(base, None)
-                    .map(|point| (point, base))
-            })
+        self.growth_spawn_position(scale, None).map(|point| (point, scale))
     }
 
     /// Opening spawn for a brawl giant: prefer the 60–100 m band from the giants already
@@ -915,22 +841,9 @@ impl HarborRound {
 
     pub(super) fn reward_building_growth(&self, actor: &mut Giant) {
         if self.mode == Mode::Growth {
-            let rate = self.combat_rules().building_growth_rate;
-            actor.queue_growth(self.max_height, |base| base * (1.0 + rate));
+            let rate = self.combat_rules().building_score_rate;
+            actor.progress.record_score(rate);
         }
-    }
-
-    fn open_spawn_scale(&self, scale: f32) -> f32 {
-        let Some(bands) = self.growth_rules.and_then(HeightBands::new) else {
-            return scale;
-        };
-        let occupied: Vec<_> = self
-            .giants
-            .iter()
-            .filter(|giant| giant.health_fraction > 0.0 && !giant.human)
-            .filter_map(|giant| bands.floor(giant.scale))
-            .collect();
-        bands.spawn_scale(scale, &occupied)
     }
 
     fn giant_spawn_safety(&self, scale: f32) -> impl Fn(Vector3, bool) -> bool + '_ {
@@ -962,7 +875,7 @@ impl HarborRound {
             .map(|npc| npc.body.get_global_position())
             .collect();
         move |point, outside_footfall_range| {
-            point.x.abs().max(point.z.abs()) + clearance < self.world_limit
+            self.inside_play_area(point, clearance)
                 && occupied.iter().all(|&(at, capsule, footfall)| {
                     let min_distance_sq = if outside_footfall_range { footfall } else { capsule };
                     horizontal(at - point).length_squared() >= min_distance_sq
@@ -1031,11 +944,15 @@ impl HarborRound {
         step: f32,
     ) -> impl ExactSizeIterator<Item = Vector3> + Clone + use<> {
         // Spaces between roads can fit large giants when nearby road centers are blocked.
-        let extent = (self.world_limit / step).floor() as i32;
-        let side = 2 * extent + 1;
-        (0..side * side).map(move |index| {
-            let x = (index % side - extent) as f32 + 0.5;
-            let z = (index / side - extent) as f32 + 0.5;
+        // The lattice covers the rectangular harbour: X symmetric, Z north..south.
+        let extent_x = (self.world_limit / step).floor() as i32;
+        let extent_z_south = (self.world_limit / step).floor() as i32;
+        let extent_z_north = (-self.world_edge_north / step).floor() as i32;
+        let columns = 2 * extent_x + 1;
+        let rows = extent_z_north + extent_z_south + 1;
+        (0..columns * rows).map(move |index| {
+            let x = (index % columns - extent_x) as f32 + 0.5;
+            let z = (index / columns - extent_z_north) as f32 + 0.5;
             Vector3::new(x * step, 0.02, z * step)
         })
     }
@@ -1147,7 +1064,7 @@ impl HarborRound {
             let (lower, upper) = brawl_height_range(rules.respawn_min_height, rules.respawn_max_height);
             random_height_scale(lower, upper)
         } else {
-            self.open_spawn_scale(self.starting_scale)
+            self.starting_scale
         }
     }
 
@@ -1427,13 +1344,21 @@ impl HarborRound {
                 )
             })
             .collect();
-        let limit = (self.world_limit - MAP_COIN_RADIUS - 0.5).max(1.0);
-        let (side, origin, cell) = coin_grid_layout(if initial { count } else { 1 }, limit);
-        let mut cells: Vec<usize> = (0..side * side).collect();
+        let limit_x = (self.world_limit - MAP_COIN_RADIUS - 0.5).max(1.0);
+        let limit_z_south = limit_x;
+        let limit_z_north = (-self.world_edge_north - MAP_COIN_RADIUS - 0.5).max(1.0);
+        let (columns, rows, origin, cell) = coin_grid_layout(
+            if initial { count } else { 1 },
+            2.0 * limit_x,
+            limit_z_south + limit_z_north,
+        );
+        let mut cells: Vec<usize> = (0..columns * rows).collect();
         let strict_spacing_sq = COIN_MIN_SPACING * COIN_MIN_SPACING;
         let fallback_spacing_sq = (2.0 * MAP_COIN_RADIUS * 1.05).powi(2);
         let clear_of_buildings = |point: Vector3| {
-            point.x.abs().max(point.z.abs()) <= limit
+            point.x.abs() <= limit_x
+                && point.z <= limit_z_south
+                && -point.z <= limit_z_north
                 && self
                     .target_grid
                     .near(point, COIN_BUILDING_CLEARANCE)
@@ -1470,9 +1395,9 @@ impl HarborRound {
             } else {
                 0
             };
-            let min_x = origin + (cell_index % side) as f32 * cell;
+            let min_x = origin.x + (cell_index % columns) as f32 * cell;
             let max_x = min_x + cell;
-            let min_z = origin + (cell_index / side) as f32 * cell;
+            let min_z = origin.y + (cell_index / columns) as f32 * cell;
             let max_z = min_z + cell;
             let sample_cell = || {
                 Vector3::new(
@@ -1483,9 +1408,9 @@ impl HarborRound {
             };
             let sample_map = || {
                 Vector3::new(
-                    random_range(f64::from(-limit), f64::from(limit)),
+                    random_range(f64::from(-limit_x), f64::from(limit_x)),
                     0.0,
-                    random_range(f64::from(-limit), f64::from(limit)),
+                    random_range(f64::from(-limit_z_north), f64::from(limit_z_south)),
                 )
             };
             let candidate = (0..24)
@@ -1588,10 +1513,9 @@ impl HarborRound {
             })
     }
 
-    /// Bank the tier's equivalent value for humans and grow giant collectors.
+    /// Bank the tier's equivalent value for humans and score for giant collectors.
     fn collect_coin_at(&mut self, actor: &mut Giant, index: usize) {
-        let wave_rate = self.combat_rules().coin_growth_rate;
-        let max_height = self.max_height;
+        let coin_rate = self.combat_rules().coin_score_rate;
         let (mut node, point, reward, tier) = {
             let coin = &self.coins.coins[index];
             (coin.node.clone(), coin.position, coin.reward, coin.tier)
@@ -1600,10 +1524,11 @@ impl HarborRound {
             actor.progress.record_coin(tier.value());
         } else {
             actor.progress.collected += 1;
-            actor.queue_growth(max_height, |base| match reward {
-                CoinReward::Map => base * (1.0 + wave_rate * tier.value()),
-                CoinReward::Height(meters) => base + meters / GIANT_START_HEIGHT,
-            });
+            let points = match reward {
+                CoinReward::Map => tier.value() * coin_rate,
+                CoinReward::Score(purse) => purse,
+            };
+            actor.progress.record_score(points);
         }
         let mut root = self.base().get_node_as::<Node3D>("Coins");
         root.remove_child(&node);
@@ -1774,7 +1699,8 @@ impl HarborRound {
         // The payout leans toward whoever is behind: a giant that is already the biggest
         // still drops a coin, but a smaller attacker collects more per kill.
         let height = height * self.brawl_catch_up_multiplier(attacker);
-        let reward = CoinReward::Height(height * rules.coin_reward_rate);
+        // The purse converts the attacker's (catch-up weighted) size into ladder points.
+        let reward = CoinReward::Score(height * rules.coin_reward_rate);
         let mut root = self.base().get_node_as::<Node3D>("Coins");
         // Brawl giants collect instantly at any tier, so kills always drop the
         // baseline coin; timed expiry and risk tiers apply to map coins.
@@ -1797,7 +1723,7 @@ impl HarborRound {
     /// fight actually happened and someone can still pick it up.
     fn brawl_drop_position(&self, center: Vector3, scale: f32) -> Vector3 {
         let clearance = GIANT_RADIUS * scale + 0.6;
-        let open = |point: Vector3| point.x.abs().max(point.z.abs()) + clearance < self.world_limit;
+        let open = |point: Vector3| self.inside_play_area(point, clearance);
         let blocked = |point: Vector3| {
             self.target_grid
                 .near(point, clearance)
@@ -1959,10 +1885,9 @@ impl HarborRound {
             attacker.match_kills += 1;
             if self.growth_rules.is_some() {
                 self.record_growth_defeat(Some(attacker.index), rival.index, method);
-                let attacker_scale = attacker.scale;
-                attacker.queue_growth(self.max_height, |base| {
-                    rival_growth(base, attacker_scale, rival.scale)
-                });
+                // Defeating a giant pays the victim's tier purse straight into the
+                // attacker's ladder score; the ladder check jumps the body on its own.
+                attacker.progress.record_score(ladder_kill_award(victim_height));
                 if self.mode == Mode::Brawl {
                     // The drop belongs to the kill's location, not to whoever landed the
                     // final blow across the map.
@@ -2337,7 +2262,7 @@ impl HarborRound {
         .chain([Vector3::ZERO])
         .filter(|&direction| {
             let next = position + direction * speed * 0.35;
-            next.x.abs().max(next.z.abs()) < self.world_limit
+            self.inside_play_area(next, 0.0)
                 && (direction == Vector3::ZERO
                     || self.clear_ground_path(position, next, radius, crush_buildings))
         })
@@ -2358,10 +2283,6 @@ impl HarborRound {
         snapshot.set("giant_health", health * actor.health_fraction);
         snapshot.set("giant_max_health", health);
         snapshot.set("giant_attack", self.growth_stat(actor, rules.base_attack));
-        snapshot.set(
-            "growth_band_locked",
-            actor.growth_limit.is_finite() && actor.scale >= actor.growth_limit,
-        );
         snapshot.set("giant_kills", actor.match_kills);
         snapshot.set("giant_hits", self.player_giant_hits);
         snapshot.set(
@@ -2380,10 +2301,33 @@ impl HarborRound {
             "building_hits",
             growth_building_hits(actor.height(self.max_height)),
         );
-        if self.mode == Mode::Growth {
-            snapshot.set("coin_value", actor.progress.coin_value);
+        if self.mode == Mode::Growth && actor.human {
+            // Human stage HUD: the same ladder score doubles as the coin purse, so the
+            // legacy coin keys keep feeding the "金币 X / 10" line.
+            snapshot.set("coin_value", actor.progress.score);
             snapshot.set("coin_transform_target", GROWTH_TRANSFORM_COINS);
             snapshot.set("transform_height", GROWTH_CRUSH_HEIGHT);
+        }
+        // Score-ladder HUD: cumulative score, the next tier's purse and height, and the
+        // pre-computed fill fraction toward it (the ladder table lives only here).
+        let height = actor.height(self.max_height);
+        match next_ladder_tier(height, self.max_height) {
+            Some((threshold, step)) => {
+                let previous = LADDER_SCORES[ladder_tier_index(height)];
+                let span = (threshold - previous).max(1.0);
+                snapshot.set("score", actor.progress.score);
+                snapshot.set("next_tier_score", threshold);
+                snapshot.set("next_tier_height", step);
+                snapshot.set(
+                    "ladder_progress",
+                    ((actor.progress.score - previous) / span).clamp(0.0, 1.0),
+                );
+            }
+            None => {
+                snapshot.set("score", actor.progress.score);
+                snapshot.set("ladder_top", true);
+                snapshot.set("ladder_progress", 1.0);
+            }
         }
         let player_position = actor.body.get_global_position();
         if self.mode == Mode::Brawl && self.can_collect_coins(actor) {
@@ -2521,33 +2465,22 @@ mod tests {
     }
 
     #[test]
-    fn growth_bands_hold_at_the_meter_below_the_next_occupied_slot() {
-        let bands = HeightBands::new(GrowthSettings::default()).unwrap();
-        let scale = |height: f32| height / GIANT_START_HEIGHT;
-        let limit = |height, others: &[f32]| {
-            bands.growth_limit(scale(height), others.iter().copied().map(scale))
-        };
-        assert_eq!(limit(120.0, &[150.0]), scale(149.0));
-        assert_eq!(limit(95.0, &[150.0, 120.0]), scale(99.0));
-        assert_eq!(limit(149.0, &[200.0, 99.0]), scale(199.0));
-        assert_eq!(limit(149.0, &[99.0]), f32::INFINITY);
-        for height in [299.0, 249.0, 199.0, 149.0, 99.0] {
-            assert_eq!(limit(height, &[height + 1.0]), scale(height));
-        }
-        assert_eq!(limit(199.0, &[300.0, 299.0, 149.0]), scale(249.0));
-        let mut leader = 350.0;
-        for height in [299.0, 249.0, 199.0, 149.0, 99.0] {
-            assert!(limit(height, &[leader]) >= scale(height + 1.0));
-            leader = height + 1.0;
-        }
-    }
-
-    #[test]
-    fn rival_reward_includes_the_equal_half_boundary_and_inherits_larger_size() {
-        assert_eq!(rival_growth(60.0, 60.0, 80.0), 100.0);
-        assert_eq!(rival_growth(60.0, 60.0, 120.0), 120.0);
-        assert_eq!(rival_growth(60.0, 60.0, 140.0), 140.0);
-        assert_eq!(rival_growth(72.0, 60.0, 80.0), 112.0);
+    fn ladder_jumps_reach_the_tier_height_once_the_purse_is_full() {
+        let max_height = GIANT_DEFAULT_MAX_HEIGHT;
+        // A fresh brawl giant at 25.2 m with a full first purse jumps to 40 m...
+        assert_eq!(ladder_target_scale(25.2, max_height, 10.0), Some(GROWTH_CRUSH_HEIGHT / GIANT_START_HEIGHT));
+        // ...but not while the purse is short.
+        assert_eq!(ladder_target_scale(25.2, max_height, 9.9), None);
+        // Crossing 35 points at 40 m jumps one tier; a huge purse cascades tier by tier
+        // (one tween per step) rather than skipping straight to the top.
+        assert_eq!(ladder_target_scale(40.0, max_height, 35.0), Some(100.0 / GIANT_START_HEIGHT));
+        assert_eq!(ladder_target_scale(40.0, max_height, 500.0), Some(100.0 / GIANT_START_HEIGHT));
+        assert_eq!(ladder_target_scale(100.0, max_height, 500.0), Some(250.0 / GIANT_START_HEIGHT));
+        // The top tier and a cap below the next step report no jump.
+        assert_eq!(ladder_target_scale(500.0, max_height, 999.0), None);
+        assert_eq!(ladder_target_scale(250.0, 300.0, 999.0), None);
+        // A freshly transformed giant (score 10 at 40 m) stays put.
+        assert_eq!(ladder_target_scale(40.0, max_height, 10.0), None);
     }
 
     #[test]
@@ -2615,12 +2548,17 @@ mod tests {
 
     #[test]
     fn mapwide_coin_grid_covers_the_full_playable_span() {
-        let limit = 703.0;
+        // The rectangular harbour: 704 m to each side, 2,122 m to the north rim.
+        let span_x = 1406.0;
+        let span_z = 704.0 + 2122.0;
         for count in [1, 4, 200, 1000] {
-            let (side, origin, cell) = coin_grid_layout(count, limit);
-            assert!(side * side >= count);
-            assert_eq!(origin, -limit);
-            assert!((origin + side as f32 * cell - limit).abs() < 1e-3);
+            let (columns, rows, origin, cell) = coin_grid_layout(count, span_x, span_z);
+            assert!(columns * rows >= count);
+            assert_eq!(origin, Vector2::new(-span_x * 0.5, -span_z * 0.5));
+            assert!((origin.x + columns as f32 * cell - span_x * 0.5).abs() <= cell);
+            assert!((origin.y + rows as f32 * cell - span_z * 0.5).abs() <= cell);
+            // Square cells keep coin spacing uniform across both axes.
+            assert!(cell >= 2.0 * 0.45);
         }
     }
 

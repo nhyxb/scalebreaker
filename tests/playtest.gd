@@ -53,8 +53,7 @@ func _run() -> void:
 	await _open_numeric_settings()
 	await _multiple_giants()
 	await _ai_smooth_turning()
-	await _map_size_settings()
-	await _smallest_map()
+	await _fixed_map_geometry()
 	await _own_camera_shake_toggle()
 	await _desk_hazards_finger_poke()
 	await _tall_own_camera_shake()
@@ -1233,7 +1232,7 @@ func _blocked_walk_pivot() -> void:
 	var giant := _actor(0)
 	var orbit: Node3D = current.get_node("Orbit")
 	# Hug the north boundary wall with the capsule already touching it, facing straight into it.
-	giant.position = Vector3(0.0, 0.03, -current.get_node("District").play_edge + 3.1)
+	giant.position = Vector3(0.0, 0.03, current.get_node("District").play_edge_north + 3.1)
 	giant.rotation = Vector3.ZERO
 	await _ticks(8)
 	_mouse(Vector2(-angle_difference(orbit.rotation.y, 0.0) / 0.0028, 0.0))
@@ -1264,7 +1263,7 @@ func _blocked_walk_pivot() -> void:
 			"A blocked giant holding forward away from a wall turns smoothly without stationary stepping and leaves the wall")
 
 	# Diagonal/straight push into wall keeps pelvis upright and legs separated without IK twist.
-	giant.position = Vector3(0.0, 0.03, -current.get_node("District").play_edge + 3.1)
+	giant.position = Vector3(0.0, 0.03, current.get_node("District").play_edge_north + 3.1)
 	giant.rotation = Vector3.ZERO
 	_mouse(Vector2(-angle_difference(orbit.rotation.y, 0.0) / 0.0028, 0.0))
 	await _ticks(8)
@@ -1909,10 +1908,15 @@ func _palm_sandbox_layout() -> void:
 			and district.get_node("Targets").get_child_count() == original_targets,
 			"palm sandbox fits the existing harbour and every building into a 10 cm inner tray")
 	_check(anchor.global_position.length() < 0.05
+			and is_equal_approx(anchor.position.z, 0.30)
 			and is_equal_approx(tray.position.y, desk.end.y)
-			and tray.end.z < desk.end.z and tray.get_center().z >= 0.29
+			and tray.end.z < desk.end.z
+			and tray.end.z > 0.345 and tray.end.z < 0.36
+			and tray.size.z * bedroom.scale.x > 2700.0
+			and is_equal_approx((bedroom.get("_sandbox_shadow") as Node3D).position.z,
+					tray.get_center().z)
 			and Vector3.ONE.is_equal_approx(bedroom.get_desk_lamp_light().global_basis.get_scale()),
-			"palm tray moves toward the seated giant and sits flush within the desk with unit-scale lights")
+			"palm tray pins its south edge at the old square tray position, grows the extra depth toward -Z and centres its contact shadow")
 
 	var giant := _actor(0)
 	var camera := root.get_camera_3d()
@@ -2134,137 +2138,77 @@ func _settings_modes() -> void:
 	root.add_child(reloaded)
 	var old_options: Dictionary = reloaded.get_mode_settings(0)
 	_check(old_options.giant_height == 125 and is_equal_approx(old_options.giant_speed, 2.2)
-			and old_options.npc_initial == 7 and old_options.giant_count == 1 and old_options.giant_max_height == 500
-			and old_options.map_side == 1418,
+			and old_options.npc_initial == 7 and old_options.giant_count == 1 and old_options.giant_max_height == 500,
 			"legacy saves keep saved sandbox values, ignore the removed evacuation section and default new options")
 	reloaded.queue_free()
 	DirAccess.remove_absolute(legacy_path)
 	await process_frame
 
 
-func _map_size_settings() -> void:
+func _fixed_map_geometry() -> void:
+	# The map_side setting is gone: every mode builds the same fixed rectangle that
+	# grows toward -Z only (the +Z edge beside Yumeka never moves).
 	var ui := _game.get_node("Interface")
-	var opener := ui.find_child("MenuSettings", true, false) as BaseButton
-	opener.pressed.emit()
+	(ui.find_child("MenuSettings", true, false) as BaseButton).pressed.emit()
 	var panel := ui.find_child("GameplaySettings", true, false) as Control
-	var side := panel.find_child("map_side", true, false) as SpinBox
-	var save := panel.find_child("SaveSettings", true, false) as BaseButton
-	_check(side.is_visible_in_tree() and side.value == 1418, "Map settings show the default 1,418 m side")
-	side.value = 0
-	save.pressed.emit()
-	_check(panel.visible and _game.invalid_setting() == "map_side", "A zero map side keeps the settings panel open")
-	var sizes := [72, 1900, 541]
-	var tabs := ["GiantSettingsTab", "GrowthSettingsTab", "BrawlSettingsTab"]
-	for mode in tabs.size():
-		(panel.find_child(tabs[mode], true, false) as BaseButton).pressed.emit()
-		side.value = sizes[mode]
-	save.pressed.emit()
-	_check(not panel.visible, "The three map sizes save through their mode tabs")
-	var reloaded: Node = load("res://scenes/main.tscn").instantiate()
-	reloaded.settings_path = _game.settings_path
-	root.add_child(reloaded)
-	var all_profiles_reload := true
-	for mode in sizes.size():
-		all_profiles_reload = all_profiles_reload and reloaded.get_mode_settings(mode).map_side == sizes[mode]
-	reloaded.queue_free()
-	await process_frame
-	_check(all_profiles_reload, "All three custom map sizes reload from disk independently")
+	(panel.find_child("GrowthSettingsTab", true, false) as Button).pressed.emit()
+	_check(panel.find_child("map_side", true, false) == null,
+			"The settings panel no longer exposes a map-side row")
+	(ui.find_child("CancelSettings", true, false) as BaseButton).pressed.emit()
 
-	var counts: Array[int] = []
 	var starts: Array[Callable] = [
 		_game.start_sandbox, _game.start_growth, _game.start_brawl,
 	]
 	for mode in starts.size():
 		starts[mode].call()
+		await _ticks(3)
 		var current := _round()
 		var district := current.get_node("District")
-		var extent: float = sizes[mode] * 0.5 - 5.0
-		counts.append(district.get_node("Targets").get_child_count())
-		var inside := true
-		var road_extent := 0.0
-		for point: Vector3 in district.spawn_points:
-			var distance := maxf(absf(point.x), absf(point.z))
-			inside = inside and distance < extent
-			road_extent = maxf(road_extent, distance)
 		var ground: BoxShape3D = district.get_node("Ground/Collision").shape
 		var land: BoxMesh = district.get_node("Ground/Surface").mesh
 		var east: CollisionShape3D = district.get_node("Boundary/East")
 		var north: CollisionShape3D = district.get_node("Boundary/North")
-		_check(land.size.x == sizes[mode] and land.size.z == sizes[mode]
-				and ground.size == land.size
-				and is_equal_approx(east.position.x - east.shape.size.z * 0.5, extent)
-				and is_equal_approx(-north.position.z - north.shape.size.z * 0.5, extent)
-				and inside and road_extent > extent - 60.0,
-				"Mode %d generates a %d m map with matching ground, walls and spawn roads" % [mode, sizes[mode]])
-		await _ticks(3)
+		var south: CollisionShape3D = district.get_node("Boundary/South")
+		_check(land.size.x == 1418.0 and land.size.z == 2836.0 and ground.size == land.size
+				and district.map_side == 1418.0 and district.map_depth == 2836.0,
+				"Mode %d builds the fixed 1,418 x 2,836 m rectangular land" % mode)
+		_check(is_equal_approx(district.play_edge, 704.0)
+				and is_equal_approx(district.play_edge_north, -2122.0)
+				and is_equal_approx(east.position.x, 705.0)
+				and is_equal_approx(north.position.z, -2123.0)
+				and is_equal_approx(south.position.z, 705.0),
+				"Mode %d keeps the +Z edge at +704 and the northern rim at -2,122" % mode)
+		var inside := true
+		var north_extent := 0.0
+		for point: Vector3 in district.spawn_points:
+			inside = inside and absf(point.x) < 699.0 and point.z < 699.0 and point.z > -2117.0
+			north_extent = minf(north_extent, point.z)
+		_check(inside and north_extent < -2000.0,
+				"Mode %d spreads spawn roads across the rectangular harbour" % mode)
 		var space := root.world_3d.direct_space_state
-		var wall_hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(
-				Vector3(extent - 1, 4, 0), Vector3(extent + 3, 4, 0), 2))
-		var inside_hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(
-				Vector3(extent + 2, 3, 0), Vector3(extent + 2, -3, 0), 1))
-		var outside_hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(
-				Vector3(extent + 6, 3, 0), Vector3(extent + 6, -3, 0), 1))
-		_check(not wall_hit.is_empty() and not inside_hit.is_empty() and outside_hit.is_empty(),
-				"Mode %d collides with the wall and terrain at the configured edge" % mode)
-	_check(counts[0] < counts[2] and counts[2] < counts[1],
-			"Changing map size regenerates the number of city blocks")
-	_game.pause()
-	(ui.find_child("PauseSettings", true, false) as BaseButton).pressed.emit()
-	side.value = 631
-	save.pressed.emit()
-	_check(_round().get_node("District").map_side == 541,
-			"Saving in pause keeps the current map size until restart")
-	_game.restart()
-	_check(_round().get_node("District/Ground/Collision").shape.size.x == 631,
-			"Restart builds the current mode with its new map size")
-	_game.show_menu()
-	_check(_game.get_node("MapSlot/District/Ground/Surface").mesh.size.x == 1418,
-			"Resizing the gameplay map preserves the shared terrain used by the menu")
-	await process_frame
+		var east_hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(
+				Vector3(703.0, 4.0, 0.0), Vector3(707.0, 4.0, 0.0), 2))
+		var north_hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(
+				Vector3(0.0, 4.0, -2121.0), Vector3(0.0, 4.0, -2125.0), 2))
+		var far_in_hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(
+				Vector3(0.0, 3.0, -2100.0), Vector3(0.0, -3.0, -2100.0), 1))
+		_check(not east_hit.is_empty() and not north_hit.is_empty() and not far_in_hit.is_empty(),
+				"Mode %d collides with the terrain and both far walls of the rectangle" % mode)
+		_game.show_menu()
 
-
-func _smallest_map() -> void:
-	var options: Array[Dictionary] = []
-	for mode in 3:
-		var profile: Dictionary = _game.default_mode_settings(mode)
-		profile.map_side = 48
-		options.append(profile)
-	options[0].giant_count = 2
-	_game.save_all_mode_settings(options[0], options[1], options[2])
-	var starts: Array[Callable] = [
-		_game.start_sandbox, _game.start_growth, _game.start_brawl,
-	]
-	for mode in starts.size():
-		starts[mode].call()
-		await _ticks(4)
-		var current := _round()
-		var district := current.get_node("District")
-		var player: CharacterBody3D = current.get_node("Giant")
-		var targets := district.get_node("Targets")
-		var inside := player.position.abs().x < 19.0 and player.position.abs().z < 19.0
-		for target: Node3D in targets.get_children():
-			var reach := Vector2(target.footprint.x, target.footprint.z) * 0.5
-			inside = inside and absf(target.position.x) + reach.x < 19.0
-			inside = inside and absf(target.position.z) + reach.y < 19.0
-		var giant_count: int = current.snapshot().giant_count
-		_check(_game.get_screen() == "playing" and player.is_on_floor() and inside
-				and targets.get_child_count() == 4 and giant_count == 2,
-				"Mode %d starts at %s with %d giants and %d buildings on a 48 m map" %
-				[mode, player.position, giant_count, targets.get_child_count()])
-		if mode == 1:
-			_check(current.get_node("Coins").get_child_count() > 0, "Growth still places coins on the compact map")
-	options[1].map_side = 1
-	_check(_game.save_all_mode_settings(options[0], options[1], options[2]),
-			"A one-metre side saves as a valid positive integer")
-	_game.start_growth()
-	await _ticks(4)
-	var tiny := _round().get_node("District")
-	var tiny_player := _round().get_node("Giant") as CharacterBody3D
-	_check(tiny.get_node("Ground/Collision").shape.size.x == 1.0 and tiny.play_edge > 0.0
-			and tiny.get_node("Targets").get_child_count() == 0
-			and tiny.get_node("Lots").get_child_count() == 0 and tiny_player.is_on_floor(),
-			"The one-metre map has valid ground and walls and omits tiles and buildings that cannot fit")
-	_game.show_menu()
+	# A stale map_side key in an existing save is ignored, never reintroduced.
+	var stale_path := "%s.stale_side" % _game.settings_path
+	var stale := ConfigFile.new()
+	stale.set_value("settings", "growth", {"map_side": 360, "giant_height": 12.0})
+	stale.save(stale_path)
+	var reloaded: Node = load("res://scenes/main.tscn").instantiate()
+	reloaded.settings_path = stale_path
+	root.add_child(reloaded)
+	var profile: Dictionary = reloaded.get_mode_settings(1)
+	_check(is_equal_approx(float(profile.giant_height), 12.0) and not profile.has("map_side"),
+			"A stale map_side key is silently ignored and dropped on the next save")
+	reloaded.queue_free()
+	DirAccess.remove_absolute(stale_path)
 	await process_frame
 
 

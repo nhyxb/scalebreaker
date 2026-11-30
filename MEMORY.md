@@ -11,7 +11,7 @@
 - **成长天灾门槛**：`desk_hazards_enabled()` 在成长模式要求场上已有非人类巨人（`growth_hazards_unlocked`），人类阶段不触发。
 - **临期币过滤**：`coin_reachable_before_expiry` 用「距离 × 1.35 ÷ 人类步速 + 档位读条 + 1 s」对比剩余寿命；玩家雷达与 AI 寻币都调用它，隔楼不做视线过滤。
 - **大乱斗**：开局第二座位走 `brawl_opening_position`（距第一名 60–100 m，紧凑地图回退）；复活窗口 `respawn_min_height = 15`～`respawn_max_height = 30`；击倒币落在被击倒者附近（`brawl_drop_position`），落后方最多 +60 %（`BRAWL_CATCH_UP_BONUS`）。
-- **成长阶段默认收益**：`coin_growth_rate = 0.01`、`building_growth_rate = 0.03`。**成长模式地图币只在还有未变身的人类时补刷**（`update_map_coins` 的 `has_humans` 门），巨人开局不会自动铺币——写测试时别再假设巨人开局场上有币。
+- **成长阶段默认收益（2026-11-30 改分数制）**：金币按面值（普通 1 / 高级 2.5 / 极危 5）× `coin_score_rate`、每拆一栋 + `building_score_rate`、击倒按受害者档位给 `LADDER_KILL_AWARDS`；攒满 `LADDER_SCORES = [0, 10, 35, 90, 190]` 跃迁到 `LADDER_HEIGHTS = [1.8, 40, 100, 250, 500]` 米。百分比成长与 `height_bands` 分档已删除。**成长模式地图币只在还有未变身的人类时补刷**（`update_map_coins` 的 `has_humans` 门），巨人开局不会自动铺币——写测试时别再假设巨人开局场上有币。
 
 ## 模式集合：只有沙盒／成长／大乱斗（2026-11-29 确认）
 
@@ -24,7 +24,7 @@
 ## 待实施计划（2026-11-28）
 
 - [PLAN.md 的「大体型步态与模式平衡」](PLAN.md) 一~四节已实施并通过全部回归，见 CHANGELOG 顶部条目。剩余是首轮试调数值的实机手感与安卓真机复测（遵守隔离显示规则，不要用 llvmpipe 跑帧率）。
-- 巴掌尺度沙盘已用于巨人沙盒和成长模式，外围扩建待实施。1:14,180 的卧室比例让现有 1,418 米港口对应 10 厘米内宽，沙盘在桌面上向超巨人方向移动 30 厘米。将来扩建按同一缩尺逐步扩到原桌面占地，全图先按约 2,500 栋可破坏建筑做预算。见 [PLAN.md 的「巴掌尺度的巨人沙盒」](PLAN.md#巴掌尺度的巨人沙盒2026-11-28)。
+- 巴掌尺度沙盘已用于三种模式，外围扩建已于 2026-11-30 完成：地图固定为 1,418 × 2,836 米（桌面 10 × 20 厘米），只向 -Z 扩建，南缘 +705 的世界 Z 与原方形托盘一致，接触影对齐矩形中心。`PALM_TRAY_OFFSET` 为 0.30，`map_side` 设置已删除。全图 2,227 栋可破坏建筑。见 [PLAN.md 的「巴掌尺度的巨人沙盒」](PLAN.md#巴掌尺度的巨人沙盒2026-11-28)。
 - `Mode::uses_palm_tabletop()` 统一决定房间布局与全身镜头约 86° 的仰角范围。超出安全弹簧臂角度的部分加到镜头本身，成长模式的角度震动加在基础镜头俯仰之上。室内灯光随房间比例校准，木框底部深度与沙盘锚点共用 `DistrictExpansion.sandbox_frame_depth()`。回归入口为 `tests/playtest.gd::_palm_sandbox_layout()` 与 `tests/growth_playtest.gd::_palm_tabletop_through_transformation()`。
 - 超巨人点戳的食指指腹偏移在绑定时换算到骨架本地。手腕瞄准与指尖接触测量共用这一个偏移，切换房间比例后指尖仍落在预警位置。
 
@@ -62,8 +62,8 @@
 - **建筑三态渲染**（`scenes/district_batches.gd` + `damageable.gd::batched`）：近层每种 kit 型号一个 MultiMesh（`NEAR_RADIUS = 280 m`，相机移动 `REFILL_STEP = 40 m` 才重排；远层跨界只改对应槽位）；远景层用 `commercial/low-detail-building-*` 与同主色盒代理（`cast_shadow` 关闭）；废墟层是共享瓦砾堆。空层的 `instance_count = 0`。隐藏保留的槽位用 `HIDDEN_TRANSFORM` 显式零缩放，`Transform3D()` 的缩放为 1，会把原尺寸素材显示在地图原点。`damageable` 只在 `batched == false`（中心 12 栋、灯塔、雷达）时才建 `IntactModel` 节点；被抓进手里时临时实例化、松开恢复；远处建筑倒塌只更新碰撞与废墟层（`is_near()`），近处才播 3.5 s 倒塌。
 - **`batch_spec()` 不包含 `kit_scale`**：实例变换自带各自 `_kit_fit`，写进 key 会让每个地标放大率都拆出一个新 MultiMesh（曾导致 162 个近层节点）。
 - **中心 12 栋换模**（`scenes/district.tscn`）：`intact_scene` + `kit_scale`（DockPress → `commercial/building-e` 6.16、Tidewater → `commercial/building-m` 5.08、MarineWorks → `industrial/building-s` 6.55），同时保留 `historic_style` 与 `ruin_floor`：完好模型是 Kenney，废墟仍是历史高度图瓦砾。**外围历史街区已于 2026-11-26 同步切到同一套 kit**（`district_expansion.gd::_spawn_historic_building()` 按同表映射且未映射 style 会 push_error），全城不再走 `HistoricBuildings.unit_mesh()` 旧方块楼；外围楼与中央同型共享 MultiMesh（`batch_spec()` 键为 GLB 路径，无 kit_scale），运行时 footprint 仍由 `_fit_kit_intact()` 按槽位钳制后重写为 kit 实值。`footprint` 由 `_fit_kit_intact()` 改写（10.1×5.5×6.2 / 6.3×16×6.3 / 13.9×5.5×6.0），测试一律按运行时 `footprint` 计算落点。
-- **第三人称相机**（`rust/src/round.rs`）：三态 `view_mode()` 0/1/2 = 第三人称全身 / 斜侧跟脚 / 第一人称，`V` 与触屏按钮循环，`camera_view_mode()`、`set_camera_view()` 供触屏与测试；焦点 `0.55 × height`（成长模式地板 0.037），臂长 `1.30 × height × zoom`（滚轮 0.45–3.0 平滑）；跟脚模式朝向 = `body_yaw + PI + 0.79`、臂长 `0.62 × height`、焦点在左脚，进出该模式要保存/恢复玩家朝向。`far = max(2500, world_limit × 4.4 + height × 3)`、`near = clamp(arm × 0.018, 0.09, 8.0)`（2026-11-26 Z-fighting 加固：24-bit 深度需更高 near 配合 `Ground/Surface` 视觉底板下沉 `-0.07 m` + `subdivide 16×16`，物理地面仍 `y=0`；第一人称与微缩/全景相机的小 near 不变）；臂长 < `0.2 × height` 时焦点抬到 `0.82 × height`。**不要再引入 `GIANT_CAMERA_MAX_LENGTH` 这类写死上限**，500 m 巨人曾因此把镜头埋进双腿。
-- **海雾**（`rust/src/game.rs::view_fog_bounds` & `view_fog_density` + `scenes/main.tscn`）：视距 ≥ 出厂默认（桌面 300 / 安卓 200）时将 `fog_density` 置 `0.0`（保留 `fog_enabled=true` 与 `map_side × 0.52 / 1.12 + 0.45h / 0.85h` 起止距离断言语义），消除微缩沙盘木框边缘发光白边；低于默认视距时恢复 `fog_density=0.85` 边界雾，旧设置语义与断言不变。
+- **第三人称相机**（`rust/src/round.rs`）：三态 `view_mode()` 0/1/2 = 第三人称全身 / 斜侧跟脚 / 第一人称，`V` 与触屏按钮循环，`camera_view_mode()`、`set_camera_view()` 供触屏与测试；焦点 `0.55 × height`（成长模式地板 0.037），臂长 `1.30 × height × zoom`（滚轮 0.45–3.0 平滑）；跟脚模式朝向 = `body_yaw + PI + 0.79`、臂长 `0.62 × height`、焦点在左脚，进出该模式要保存/恢复玩家朝向。`far = max(bedroom_far, world_span × 6.5 + height × 3.0)`，`world_span = max(world_limit, -world_edge_north)`（长方形地图用长边）、`near = clamp(arm × 0.018, 0.09, 8.0)`（2026-11-26 Z-fighting 加固：24-bit 深度需更高 near 配合 `Ground/Surface` 视觉底板下沉 `-0.07 m` + `subdivide 16×16`，物理地面仍 `y=0`；第一人称与微缩/全景相机的小 near 不变）；臂长 < `0.2 × height` 时焦点抬到 `0.82 × height`。**不要再引入 `GIANT_CAMERA_MAX_LENGTH` 这类写死上限**，500 m 巨人曾因此把镜头埋进双腿。
+- **海雾**（`rust/src/game.rs::view_fog_bounds` & `view_fog_density` + `scenes/main.tscn`）：视距 ≥ 出厂默认（桌面 300 / 安卓 200）时将 `fog_density` 置 `0.0`（保留 `fog_enabled=true` 与 `map_depth × 0.52 / 1.12 + 0.45h / 0.85h` 起止距离断言语义，`map_depth` = 2,836），消除微缩沙盘木框边缘发光白边；低于默认视距时恢复 `fog_density=0.85` 边界雾，旧设置语义与断言不变。
 - **巨人远距降级**：`giant_visual.set_detail_tier()` 由 `round.rs::update_distant_silhouettes()` 按 `max(180, height × 1.2)` / `max(240, 上一档 × 2.2)` 驱动；tier1 关实时阴影并跳过头发/狐尾弹簧，tier2 再隐藏眼睛/眼线/睫毛/眉/鼻线；第一人称的 `SHADOWS_ONLY` 头部不会被 tier 覆盖（tier 逻辑必须跳过 `SHADOWS_ONLY`）。
 - **测试落点**：核心街区 4×3 栋楼几乎贴满 24 m 地块，把 23–25 m 巨人放在 `DockPress1/Tidewater1` 南侧会插进 `MarineWorks1` 的碰撞盒，`is_on_floor()` 变假、手部攻击起不来。要放到北侧空街（`-(footprint.z*0.5 + 5)`）并把身体朝向设为 `PI`。
 - **贴墙转向**：`update_giant` 在实际位移不足时恢复原地小步转向，等当前转身小步落定后再切入重步。只有建筑和角色碰撞允许贴着接触迈重步，地图边界第 2 层不能触发空踏。回归入口为 `tests/playtest.gd::_blocked_walk_pivot`。
@@ -77,12 +77,12 @@
 
 ## 成长模式的人类/巨人两阶段（2026-11-28）
 
-- 玩家和 AI 共用 `GiantProgress::coin_value`。开局/复活由 `sync_spawn_stage()` 读取旧设置键 `attack_height` 决定初始形态，落在人类阶段就使用固定 1.8 米胶囊和人类模型。随机开局的抽样上限仍取配置值，回合实际身高上限在出现人类阶段时至少为 40 米。
+- 玩家和 AI 共用 `GiantProgress::score`（旧名 `coin_value`）。开局/复活由 `sync_spawn_stage()` 读取旧设置键 `attack_height` 决定初始形态，落在人类阶段就使用固定 1.8 米胶囊和人类模型。随机开局的抽样上限仍取配置值，回合实际身高上限在出现人类阶段时至少为 40 米。
 - 人类阶段没有主动攻击，使用 `HUMAN_WALK × settings.human_speed`。攒满 10 等值后 `advance_giant_growth()` 直接切换到 40 米巨人、更新建筑碰撞掩码和相机、播放变身音效。低档位上限不能把已变身角色压回 40 米以下。倒下后清空本命累计，保留皮肤与本局击倒数。
-- `snapshot_growth()` 提供 `coin_value / coin_transform_target / transform_height` 给桌面与触屏共用 HUD；变身时立即清除模糊雷达。近处无雷达读数时仍走原渐隐动画。
+- `snapshot_growth()` 人类阶段仍提供 `coin_value / coin_transform_target / transform_height`（兼容旧 HUD 文案），巨人阶段提供 `score / next_tier_score / next_tier_height / ladder_progress / ladder_top`；变身时立即清除模糊雷达。近处无雷达读数时仍走原渐隐动画。
 - 安卓 HUD 使用 `assets/fonts/harbor-ui.otf` 的 Noto Sans CJK SC 可变字体子集；新增中文文案时应用 `fc-query` 或 `Font.has_char()` 核查。需要补字时从同版本完整字体重建子集，保留旧码点及字重范围。
 - 地图金币由 `update_map_coins()` 管理，开局铺满；每币寿命为 `coin_interval × 0.6–1.5`，拾取圈内读条时冻结该币寿命。最后 4 秒由 `coins.gd` 加速闪烁。有人类阶段存活且场上有缺额时，每隔 0.5–1.8 秒补 1–3 枚；最后一个人类阶段结束后，剩余币继续各自到期。大乱斗金币按原击倒掉落逻辑常驻。
-- 回归读取 `round.coin_debug()` 的 `id / ttl / expiring / tier / dwell / position`，以及 `growth_actors()` 的 `height / human / coin_value / can_crush_buildings / hand_action`。验证闪烁时把目标币放在相机剔除距离内，按同一个实例 ID 跨帧跟踪。
+- 回归读取 `round.coin_debug()` 的 `id / ttl / expiring / tier / dwell / position`，以及 `growth_actors()` 的 `height / human / coin_value`（现为分数）/ `can_crush_buildings / hand_action`。验证闪烁时把目标币放在相机剔除距离内，按同一个实例 ID 跨帧跟踪。
 
 ## AI 交战距离必须随体型缩放（2026-11-23 确认）
 - 巨人胶囊半径是 `GIANT_RADIUS(2.9) × scale`，`scale = 身高 / 25.2`，即约 `0.115 × 身高`；两个巨人的身体中心最近只能到 `0.115 ×（双方身高之和）`。
@@ -94,12 +94,12 @@
 ## AI 待机行为
 - **AI 近距侧方目标先停步转正**（2026-11-29）：`ai::needs_close_pivot(offset, heading, radius)` 用「前向圆弧需要半径 d/(2 sinθ)」判断目标是否落在当前最小转弯半径内（`alignment < 0.65` 且距离够近），是则 `pursue()` 置 `hold_heading` 返回零位移，让 `turn_giant_smooth()` 先转正，再继续接近——**不要改成边冲边转，会重新出现绕圈**。回归 `tests/playtest.gd::_ai_smooth_turning()`（早期转正位移 < 0.5 m、之后每帧转角 < 0.14 rad），单测 `round::tests::forward_arc_cannot_reach_close_side_or_rear_targets`。
 - `pursue()` 的漫游分支和成长模式的 `forage()` 都走 `wander_goal()`：没有对手、建筑或金币时按体型与步速选 0.5～320 米的漫游点，不会停在原地。新增 AI 分支时不要在无目标路径返回 `Vector3::ZERO`。
-- 到达当前上限（`self.max_height` 或成长模式分层 `actor.growth_limit`）的 AI 巨人由 `ai_attacks_scenery()` 返回 `false`，不再主动选楼或踩楼，没有攻击目标时直接走 `wander_goal()` 闲逛（撞墙且当前目标仍指向墙面 `dot > 0.35` 时重选漫游点）；分层空出后会自动恢复拆楼。
+- 到达当前上限（`self.max_height`，或阶梯跃迁期间的 `actor.growth_limit`）的 AI 巨人由 `ai_attacks_scenery()` 返回 `false`，不再主动选楼或踩楼，没有攻击目标时直接走 `wander_goal()` 闲逛（撞墙且当前目标仍指向墙面 `dot > 0.35` 时重选漫游点）。高度分档已随分数阶梯删除。
 - `wander_goal()` 在非贴墙状态下优先选择当前朝向前方 `±68°` 扇区内的漫游点，减少无故 180° 突然掉头；贴墙或前方受阻时回退全方向搜索。
 
-## 港区地图尺寸
-- 三种模式（沙盒／成长／大乱斗）各自保存正整数 `map_side`，以米为单位，缺字段的旧存档采用 1418 米。新回合在 `District._ready()` 前传入设置，场景据此生成道路、街区、海岸和碰撞。Rust 读取 `District.play_edge` 作为 `world_limit`，出生点、金币、寻路和旁观镜头共用这个边界。
-- 48 米地图保留中央十字街和四栋全尺寸厂房。地图更小时按可用空间缩窄边墙、裁剪铺装、移除放不下的设施，并调整出生标记。边长超过 1800 米和低于 48 米的回归在 `tests/playtest.gd`。
+## 港区地图尺寸（2026-11-30 起固定）
+- 地图固定为 **1,418 米（X）× 2,836 米（Z）**，`map_side` 设置已删除，旧存档残留键静默忽略。`rules.rs` 的 `MAP_WIDTH` / `MAP_DEPTH` 是唯一来源；`district.tscn` 地面中心 z=-709，南墙 +705、北墙 -2,123。Rust 用 `world_limit = District.play_edge`（704，X 半宽）与 `world_edge_north = play_edge_north`（-2,122）分轴 clamp 出生点、金币、寻路、旁观镜头与相机 far（长边驱动）。
+- **路网只走片区边界**：南段 4 块（144 米）一片区、中北段 8 块（288 米）一片区（`TRACT_ANCHOR=2`、`SOUTH_TRACT=4`、`NORTH_TRACT=8`）；片区内部没有十字路口与格内路灯。中北段按整片区生成（公园/广场/堆场/工业园/疏朗住宅/草甸/港池），南段沿用原逐块分区。固定种子 20261122，2,227 栋建筑。
 
 ## 速度与忽略倍率（2026-11-24 确认）
 - `GameSettings.human_speed` 默认 1.0，乘在行人、成长人类阶段的 `HUMAN_WALK × 身高/HUMAN_HEIGHT` 与成长模式人类观察者的 `HUMAN_WALK` 上。`HUMAN_WALK` 是基础常量，`HUMAN_SPRINT` 现在只用于 `footfall_lead_cap` 的 AI 预判上限；`giant_visual.gd` 通过 `human_pace` 让人类走路动画跟随该倍率。

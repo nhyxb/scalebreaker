@@ -6,7 +6,6 @@ use crate::rules::{
     GIANT_DEFAULT_MAX_HEIGHT, GIANT_START_HEIGHT, GROWTH_REFERENCE_HEIGHT, HUMAN_HEIGHT, Mode,
 };
 
-const DEFAULT_MAP_SIDE: i32 = 1418;
 const DEFAULT_SFX_VOLUME: f32 = 0.85;
 const DEFAULT_AMBIENCE_VOLUME: f32 = 0.60;
 
@@ -112,13 +111,12 @@ pub struct GrowthSettings {
     pub random_start: bool,
     pub building_respawn: bool,
     pub building_respawn_delay: f32,
-    pub height_bands: bool,
-    pub band_start: u32,
-    pub band_step: u32,
     pub coin_count: usize,
     pub coin_interval: f32,
-    pub coin_growth_rate: f32,
-    pub building_growth_rate: f32,
+    /// Multiplier on the score a giant-stage coin pays into the ladder.
+    pub coin_score_rate: f32,
+    /// Score paid per demolished building (times this rate).
+    pub building_score_rate: f32,
     pub base_health: f32,
     pub base_attack: f32,
     pub attack_height: f32,
@@ -131,16 +129,13 @@ impl Default for GrowthSettings {
             random_start: false,
             building_respawn: false,
             building_respawn_delay: 60.0,
-            height_bands: true,
-            band_start: 100,
-            band_step: 50,
             coin_count: 200,
             coin_interval: 60.0,
-            // The giant stage is the long haul: coin pickups nudge the body up by
-            // about 1% and a demolished block by about 3%, so growth comes from
-            // playing the map rather than from one lucky coin.
-            coin_growth_rate: 0.01,
-            building_growth_rate: 0.03,
+            // Ladder pacing knobs: at the defaults a giant-stage coin pays its face
+            // value (1 / 2.5 / 5) and each demolished block pays one point, so a tier
+            // arrives from mixing foraging, demolition and defeats.
+            coin_score_rate: 1.0,
+            building_score_rate: 1.0,
             base_health: 100.0,
             base_attack: 10.0,
             attack_height: 3.0,
@@ -217,7 +212,6 @@ impl Default for SitSettings {
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct GameSettings {
-    pub map_side: i32,
     /// Multiplier applied to every human walk and sprint speed.
     pub human_speed: f32,
     pub giant_speed: f32,
@@ -248,7 +242,6 @@ pub struct GameSettings {
 impl Default for GameSettings {
     fn default() -> Self {
         Self {
-            map_side: DEFAULT_MAP_SIDE,
             human_speed: 1.0,
             giant_speed: 1.0,
             rival_ignore_ratio: 10.0,
@@ -289,10 +282,6 @@ impl GameSettings {
                     GIANT_START_HEIGHT
                 },
                 giant_count: 2,
-                growth: GrowthSettings {
-                    height_bands: mode == Mode::Growth,
-                    ..GrowthSettings::default()
-                },
                 ..Self::default()
             }
         } else {
@@ -341,7 +330,6 @@ impl GameSettings {
         };
 
         let settings = Self {
-            map_side: read("map_side", default.map_side.into(), map_side) as i32,
             human_speed: read("human_speed", default.human_speed.into(), positive) as f32,
             giant_speed: read("giant_speed", default.giant_speed.into(), positive) as f32,
             rival_ignore_ratio: read(
@@ -380,22 +368,30 @@ impl GameSettings {
                     growth.building_respawn_delay.into(),
                     nonnegative,
                 ) as f32,
-                height_bands: mode == Mode::Growth && flag("height_bands", growth.height_bands),
-                band_start: read("band_start", growth.band_start.into(), nonzero_count).round()
-                    as u32,
-                band_step: read("band_step", growth.band_step.into(), nonzero_count).round() as u32,
                 coin_count: read("coin_count", growth.coin_count as f64, count).round() as usize,
                 coin_interval: read("coin_interval", growth.coin_interval.into(), nonnegative)
                     as f32,
-                coin_growth_rate: read(
-                    "coin_growth_rate",
-                    legacy_growth_rate.unwrap_or(growth.coin_growth_rate).into(),
+                // Legacy coin_growth_rate/building_growth_rate (and the even older
+                // shared growth_rate) migrate into the score-rate knobs.
+                coin_score_rate: read(
+                    "coin_score_rate",
+                    values
+                        .get("coin_growth_rate")
+                        .and_then(|value| settings_number(&value))
+                        .filter(|value| *value >= 0.0)
+                        .or(legacy_growth_rate.map(f64::from))
+                        .unwrap_or(growth.coin_score_rate.into())
+                        .into(),
                     nonnegative,
                 ) as f32,
-                building_growth_rate: read(
-                    "building_growth_rate",
-                    legacy_growth_rate
-                        .unwrap_or(growth.building_growth_rate)
+                building_score_rate: read(
+                    "building_score_rate",
+                    values
+                        .get("building_growth_rate")
+                        .and_then(|value| settings_number(&value))
+                        .filter(|value| *value >= 0.0)
+                        .or(legacy_growth_rate.map(f64::from))
+                        .unwrap_or(growth.building_score_rate.into())
                         .into(),
                     nonnegative,
                 ) as f32,
@@ -449,7 +445,6 @@ impl GameSettings {
 
     pub fn dictionary(self, mode: Mode) -> VarDictionary {
         let mut values = VarDictionary::new();
-        values.set("map_side", self.map_side);
         values.set("human_speed", setting_value(self.human_speed));
         values.set("giant_speed", setting_value(self.giant_speed));
         values.set("rival_ignore_ratio", setting_value(self.rival_ignore_ratio));
@@ -481,18 +476,15 @@ impl GameSettings {
             values.set("respawn_delay", setting_value(self.growth.respawn_delay));
         }
         if mode == Mode::Growth {
-            values.set("height_bands", self.growth.height_bands);
-            values.set("band_start", self.growth.band_start);
-            values.set("band_step", self.growth.band_step);
             values.set("coin_count", self.growth.coin_count as i32);
             values.set("coin_interval", setting_value(self.growth.coin_interval));
             values.set(
-                "coin_growth_rate",
-                setting_value(self.growth.coin_growth_rate),
+                "coin_score_rate",
+                setting_value(self.growth.coin_score_rate),
             );
             values.set(
-                "building_growth_rate",
-                setting_value(self.growth.building_growth_rate),
+                "building_score_rate",
+                setting_value(self.growth.building_score_rate),
             );
             values.set("attack_height", setting_value(self.growth.attack_height));
         }
@@ -594,21 +586,17 @@ fn nonzero_count(value: f64) -> bool {
     count(value) && value.round() >= 1.0
 }
 
-fn map_side(value: f64) -> bool {
-    nonzero_count(value) && value.fract() == 0.0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn growth_defaults_use_mapwide_coins_and_split_growth_rates() {
+    fn growth_defaults_use_mapwide_coins_and_score_rates() {
         let growth = GrowthSettings::default();
         assert_eq!(growth.coin_count, 200);
         assert_eq!(growth.coin_interval, 60.0);
-        assert_eq!(growth.coin_growth_rate, 0.01);
-        assert_eq!(growth.building_growth_rate, 0.03);
+        assert_eq!(growth.coin_score_rate, 1.0);
+        assert_eq!(growth.building_score_rate, 1.0);
         let mode = GameSettings::for_mode(Mode::Growth);
         assert_eq!(mode.giant_height, HUMAN_HEIGHT);
         assert_eq!(mode.growth.coin_count, 200);

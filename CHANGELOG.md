@@ -4,6 +4,21 @@
 
 ---
 
+## 2026-11-30 — 长方形港区、片区式路网、分数阶梯与托盘 -Z 单向扩建
+
+- **港区改为固定 1,418 × 2,836 米长方形（10 × 20 厘米沙盘）。** 移除 `map_side` 设置（schema、`GameSettings`、UI、存档键一并删除，旧档残留键静默忽略并在下次保存时丢弃）；`rules.rs` 固定 `MAP_WIDTH` / `MAP_DEPTH`，`district.tscn` 直接按最终尺寸创作：地面中心 z=-709，南墙 +705、北墙 -2,123，`District.play_edge` = 704、`play_edge_north` = -2,122。`world_limit` 仍是 X 半宽，新 `world_edge_north` 供 round/growth/ai/route 分轴 clamp、金币网格、开阔地与相机 far 使用。
+- **路网只走片区边界，取消全图 36 米十字路口网格。** `_build_roads()` 不再铺满 `gx % 3 == 0 or gz % 3 == 0`：南段按 4 块（144 米）一片区、中北段按 8 块（288 米）一片区，只在片区边界放主干道；公园、港池、堆场、工业与住宅片区内部没有十字路口，也没有格内路灯，路灯只出现在主干道上。南段核心 2×2 保留块落在无路片区内，四周是广场/旧港街区。
+- **中北段改整片区生成。** 新增 `_build_tract()` 与片区级 builder：公园（环形步道 + 中心水塘 + 树阵）、大广场（整片铺装 + 方尖碑 + 四角花坛）、堆场（宽巷道货柜阵列 + 龙门吊）、工业园（每个地块一座装置，无路穿越）、疏朗住宅（每块一栋、间距 36 米 + 庭园树）、草甸隔离带、港池（北半 288 米宽开阔水域 + 栈桥/泊船 + 南半岸上货柜场）。片区大垫替代逐块 24 米垫，减少“马赛克”观感。种子 20261122 不变，全图 **2,227 栋**可破坏建筑（原预算 2,200–2,500）。
+- **分数制成长阶梯。** 成长与大乱斗改为攒分冲档：`LADDER_HEIGHTS = [1.8, 40, 100, 250, 500]` 米、`LADDER_SCORES = [0, 10, 35, 90, 190]`、击倒奖励 `[5, 10, 25, 50, 100]`；金币按面值（1 / 2.5 / 5）× `coin_score_rate`、每拆一栋 +`building_score_rate`、击倒按受害者档位入账。达标由 `advance_giant_growth` 触发 `queue_growth` 跃迁（跨多档逐档级联）。删除 `height_bands` / `band_start` / `band_step`；`coin_growth_rate` / `building_growth_rate` 更名为 `coin_score_rate` / `building_score_rate`（旧键按既有惯例迁移）。死亡仍清零重来。
+- **HUD 改为分数与下一档进度条。** 成长面板新增 `GrowthLadder` 进度条；巨人阶段显示“分数 X · 下一档 Y 米”，满档显示“已达最高档”；人类阶段保留“金币 X / 10 · 满额变身 40 米”。新文案通过字体子集校验（缺字词已替换）。
+- **托盘严格只向 -Z 扩建。** `PALM_TRAY_OFFSET` 撤回为 0.30：沙盘南缘 +705 在桌面上的世界 Z 与原 10 厘米方形沙盘完全一致，多出的 10 厘米全部向北延伸；接触影改为对齐矩形中心（`configure_tray` 接收片区中心偏移），书桌不再加深。`city_night_lights` 的 Yumeka 投影改为 X/Z 双半轴归一化。
+- **AI 在桌面天灾预警圈内中断手部动作。** `update_hand_attacks` 检测 `hazard_warnings`：AI 巨人正在抓握/挥拳时若被预警圈覆盖，立即松手结束动作转入逃跑，不再站着挨戳（玩家手动出招不受影响）。
+- **测试与文档。** `map_side` 相关用例改为固定长方形几何断言（含旧档键忽略回归）；`touch_playtest` 改用 `coin_count` 校验触屏数值输入；金币驻留用例加固（高血量 + 每帧钉在币上，避免被巡逻脚印打断）。`district_stats.gd` 修正 4 参数调用缺陷。
+
+验证：`cargo build --locked` 与 59 项 Rust 单测通过；无界面回归 `playtest` 235、`growth_playtest` 247、`brawl_playtest` 66、`touch_playtest` 42、`sit_crush_gameplay_playtest` 45、`mode_menu_playtest` 44、`audio_playtest` 34 全绿，启动校验通过；`district_stats.gd` 同口径：建筑设计 2,227 栋、总三角面 1,875,164（上一版 5,617,160）、道路批次 413,796 面（上一版 3,571,648）、生成 1,061 ms。视觉在隔离 `Xvfb :97`（Vulkan Forward Mobile / NVIDIA RTX 3050 Ti，1280×720 少量帧）核对全网俯瞰、南段核心、中北段与桌面托盘四张图。
+
+---
+
 ## 2026-11-29 — 移除人类撤离、修复 AI 绕圈、重步三段节奏与 VRM 表情
 
 - **移除「人类撤离」模式。** `Mode::Human`、`PlayerRole::Evacuee`、`Outcome::{Evacuated,Lost}`、`RoundState`（生命/体力/`sprint`/`check_exit`）、`EXIT_RADIUS`、`HarborRound.human`／`evacuating_human()`／`evacuee_position`、`show_exit()`、`sprint` 输入动作与撤离 HUD（血条、体力条、撤离罗盘、`evacuated`／`lost` 模态）、`stamina_empty`／`evac_victory`／`evac_lost` 音效登记、`district.tscn` 的 `Evacuation` 标记与 `round.tscn` 的 `Human` 节点全部删除；模式索引固定为沙盒 0／成长 1／大乱斗 2，设置 schema 的 `ALL_MODES` 与全部 `modes` 数组同步重排。存档接口收敛为 `start_sandbox`、`get_mode_settings(index)`、`save_all_mode_settings(giant, growth, brawl)`。旧存档里的 `settings/human` 段与 `exit_distance` 等遗留键静默忽略，回归 `tests/playtest.gd` 用旧档验证沙盒数值仍生效。

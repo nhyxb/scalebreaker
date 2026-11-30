@@ -31,8 +31,7 @@ func _run() -> void:
 	root.add_child(_game)
 	await process_frame
 	_game.save_all_mode_settings(_game.default_mode_settings(0),
-			_game.default_mode_settings(1), _game.default_mode_settings(2),
-			_game.default_mode_settings(3))
+			_game.default_mode_settings(1), _game.default_mode_settings(2))
 	var begin := Time.get_ticks_usec()
 	_game.start_sandbox()
 	var build_ms := (Time.get_ticks_usec() - begin) / 1000.0

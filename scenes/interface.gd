@@ -29,7 +29,7 @@ const DEFEAT_ACTIONS := {
 	"finger_poke": "巨指点戳碾碎",
 }
 const DEFEAT_FEED_LIMIT := 3
-const PERCENT_SETTINGS := ["shake_strength", "sfx_volume", "ambience_volume", "coin_growth_rate", "building_growth_rate", "coin_reward_rate"]
+const PERCENT_SETTINGS := ["shake_strength", "sfx_volume", "ambience_volume", "coin_reward_rate"]
 const AUDIO_SETTING_KEYS := ["sfx_volume", "ambience_volume"]
 const TouchControls := preload("res://scenes/touch_controls.gd")
 const SettingsSchema := preload("res://scenes/settings_schema.gd")
@@ -97,6 +97,7 @@ var _growth_height: Label
 var _growth_stats: Label
 var _growth_status: Label
 var _growth_coins: Label
+var _growth_ladder: ProgressBar
 var _ranking_box: ChamferBox
 var _desktop_ranking_scroll: ScrollContainer
 var _ranking_table: GrowthRankTable
@@ -532,6 +533,10 @@ func _format_height(meters: float) -> String:
 	return ("%.2f 厘米" % (meters * 100.0)) if meters < 1.0 else ("%.2f 米" % meters)
 
 
+func _format_score(score: float) -> String:
+	return String.num(score, 1).trim_suffix(".0")
+
+
 func _refresh_growth_ranking() -> void:
 	_ranking_refresh_in = 0.15
 	var entries: Array[Dictionary] = _ranking_round.call("growth_leaderboard")
@@ -619,25 +624,31 @@ func _update_growth_hud(state: Dictionary) -> void:
 	_growth_height.text = "身高 %s" % _format_height(state.giant_height)
 	if state.giant_at_max_height:
 		_growth_height.text += "（上限）"
-	elif state.growth_band_locked:
-		_growth_height.text += "（档位已满）"
 	_growth_stats.text = "生命 %.0f / %.0f  ·  攻击 %.0f" % [health, max_health, state.giant_attack]
 	var can_demolish: bool = state.can_demolish
 	_demo_hud.visible = can_demolish
+	# Score-ladder bar: fill toward the next tier (coin purse during the human stage).
+	_growth_ladder.value = float(state.get("ladder_progress", 0.0))
 	if state.giant_respawning:
 		_growth_status.text = "倒下了 · %.1f 秒后复活" % state.giant_respawn_in
 		_growth_coins.text = "击倒 %d  ·  存活 %d/%d" % [state.giant_kills, state.giants_alive, state.giant_count]
-	elif _mode == BRAWL_MODE:
-		_growth_status.text = "击倒巨人增加身高"
-		_growth_coins.text = "金币 %d  ·  击倒 %d  ·  存活 %d/%d" % [state.coins_collected, state.giant_kills, state.giants_alive, state.giant_count]
-	elif can_demolish:
-		_growth_status.text = "巨人形态 · 行进落脚、抓取与拆楼"
-		_growth_coins.text = "金币 %d  ·  击倒 %d  ·  存活 %d/%d" % [state.coins_collected, state.giant_kills, state.giants_alive, state.giant_count]
-	else:
+	elif bool(state.get("ladder_top", false)):
+		_growth_status.text = "已达最高档"
+		_growth_coins.text = "分数 %s  ·  击倒 %d  ·  存活 %d/%d" % [
+			_format_score(float(state.get("score", 0.0))), state.giant_kills, state.giants_alive, state.giant_count]
+	elif not can_demolish:
 		_growth_status.text = "人类形态"
 		_growth_coins.text = "金币 %s / %s · 满额变身 %s 米" % [
 			String.num(float(state.coin_value), 1).trim_suffix(".0"), String.num(float(state.coin_transform_target), 0),
 			String.num(float(state.transform_height), 0)]
+	elif _mode == BRAWL_MODE:
+		_growth_status.text = "击倒巨人冲档"
+		_growth_coins.text = "分数 %s · 下一档 %s 米" % [
+			_format_score(float(state.get("score", 0.0))), _format_height(float(state.get("next_tier_height", 0.0)))]
+	else:
+		_growth_status.text = "巨人形态 · 攒分冲档、行进落脚与拆楼"
+		_growth_coins.text = "分数 %s · 下一档 %s 米" % [
+			_format_score(float(state.get("score", 0.0))), _format_height(float(state.get("next_tier_height", 0.0)))]
 	# Fuzzy coin radar: growth human stage only. The snapshot carries a ~40°
 	# sector toward the best-value coin — never an exact bearing readout.
 	if state.has("coin_radar"):
@@ -1079,6 +1090,17 @@ func _build_hud() -> void:
 	growth_col.add_child(_growth_status)
 	_growth_coins = _label("", 13, WARM_GRAY, _font_medium)
 	growth_col.add_child(_growth_coins)
+	# Score-ladder bar: fill toward the next tier height (coin purse during the
+	# human stage). Shares the GiantHealth styling with a amber fill.
+	_growth_ladder = ProgressBar.new()
+	_growth_ladder.name = "GrowthLadder"
+	_growth_ladder.max_value = 1.0
+	_growth_ladder.step = 0.0
+	_growth_ladder.show_percentage = false
+	_growth_ladder.custom_minimum_size.y = 8
+	_growth_ladder.add_theme_stylebox_override("background", _settings_style(SLATE, SLATE))
+	_growth_ladder.add_theme_stylebox_override("fill", _settings_style(CRANE_AMBER, CRANE_AMBER))
+	growth_col.add_child(_growth_ladder)
 
 	var demo_box := ChamferBox.new()
 	demo_box.fill_color = Color(CHARCOAL, 0.82)

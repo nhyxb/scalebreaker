@@ -18,6 +18,11 @@ pub const GROWTH_TRANSFORM_COINS: f32 = 10.0;
 pub const GROWTH_BUILDING_INTEGRITY: f32 = 2520.0;
 pub const BUILDING_LAYER: u32 = 8;
 pub const RUBBLE_LAYER: u32 = 16;
+/// Fixed harbour footprint: 1,418 m wide (X) × 2,836 m deep (Z) — a 10 × 20 cm
+/// rectangle on the palm-top tray. The +Z edge beside Yumeka never moves; any
+/// growth goes out through the -Z (north) side only.
+pub const MAP_WIDTH: f32 = 1418.0;
+pub const MAP_DEPTH: f32 = 2836.0;
 
 /// Apex hold of the heavy step at a body scale, in seconds. Lift (0.42 s) and
 /// strike (0.26 s) keep fixed clock speeds at every size; only this hold
@@ -47,6 +52,51 @@ pub fn giant_size_speed_factor(scale: f32) -> f32 {
 
 pub fn growth_building_hits(height: f32) -> u32 {
     1 + ((GROWTH_CRUSH_HEIGHT - height - 0.00001).max(0.0) / 5.0).ceil() as u32
+}
+
+/// Score-ladder tiers shared by growth mode and brawl: tier heights in meters and
+/// the cumulative score needed to jump into each tier. Reaching a threshold jumps
+/// straight to the tier height instead of nudging the body by a percentage. Tier 1
+/// keeps the human transformation coin budget; tier 4 matches the default cap.
+pub const LADDER_HEIGHTS: [f32; 5] = [
+    HUMAN_HEIGHT,
+    GROWTH_CRUSH_HEIGHT,
+    100.0,
+    250.0,
+    GIANT_DEFAULT_MAX_HEIGHT,
+];
+pub const LADDER_SCORES: [f32; 5] = [0.0, GROWTH_TRANSFORM_COINS, 35.0, 90.0, 190.0];
+/// Defeating a giant pays the victim's tier award; victims below the first giant
+/// tier (fresh brawl spawns, growth-mode humans) still pay the smallest purse.
+pub const LADDER_KILL_AWARDS: [f32; 5] = [5.0, 10.0, 25.0, 50.0, 100.0];
+
+/// Tier the given height already sits in (the last tier at or below it).
+pub fn ladder_tier_index(height: f32) -> usize {
+    let mut tier = 0;
+    for (index, step) in LADDER_HEIGHTS.iter().enumerate() {
+        if height + 0.001 >= *step {
+            tier = index;
+        }
+    }
+    tier
+}
+
+/// Next tier above `height` as `(score threshold, tier height)`, or `None` at the
+/// top tier or when the configured height cap can never reach the next step.
+pub fn next_ladder_tier(height: f32, max_height: f32) -> Option<(f32, f32)> {
+    let tier = ladder_tier_index(height);
+    LADDER_HEIGHTS.get(tier + 1).and_then(|&step| {
+        if step <= max_height + 0.001 {
+            Some((LADDER_SCORES[tier + 1], step))
+        } else {
+            None
+        }
+    })
+}
+
+/// Score awarded to the attacker for defeating a giant of the given height.
+pub fn ladder_kill_award(victim_height: f32) -> f32 {
+    LADDER_KILL_AWARDS[ladder_tier_index(victim_height)]
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -90,7 +140,9 @@ impl Mode {
 pub struct GiantProgress {
     pub destroyed: u32,
     pub collected: u32,
-    pub coin_value: f32,
+    /// Growth/brawl ladder score. During the human stage it only banks coin
+    /// value; giant-stage coins, demolitions and defeats all pay into it.
+    pub score: f32,
     pub growth_count: u32,
 }
 
@@ -106,11 +158,15 @@ impl GiantProgress {
 
     pub fn record_coin(&mut self, value: f32) {
         self.collected += 1;
-        self.coin_value += value;
+        self.score += value;
+    }
+
+    pub fn record_score(&mut self, value: f32) {
+        self.score += value;
     }
 
     pub fn ready_to_transform(&self) -> bool {
-        self.coin_value >= GROWTH_TRANSFORM_COINS
+        self.score >= GROWTH_TRANSFORM_COINS
     }
 }
 
@@ -243,5 +299,27 @@ mod tests {
         progress.growth_count = 0;
         assert_eq!(progress.next_scale(2.0, 2.05), 2.05);
         assert!((progress.next_scale(2.0, max_scale) - 2.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ladder_tiers_cover_heights_scores_and_awards() {
+        for (index, step) in LADDER_HEIGHTS.iter().enumerate() {
+            assert_eq!(ladder_tier_index(*step), index);
+        }
+        assert_eq!(ladder_tier_index(25.2), 0);
+        assert_eq!(ladder_tier_index(600.0), 4);
+        assert_eq!(ladder_tier_index(0.5), 0);
+        // Fresh brawl giants sit between tiers and climb from tier 1's threshold.
+        assert_eq!(next_ladder_tier(25.2, GIANT_DEFAULT_MAX_HEIGHT), Some((LADDER_SCORES[1], GROWTH_CRUSH_HEIGHT)));
+        assert_eq!(
+            next_ladder_tier(GROWTH_CRUSH_HEIGHT, GIANT_DEFAULT_MAX_HEIGHT),
+            Some((35.0, 100.0))
+        );
+        // The top tier and unreachable steps report no next tier.
+        assert_eq!(next_ladder_tier(GIANT_DEFAULT_MAX_HEIGHT, GIANT_DEFAULT_MAX_HEIGHT), None);
+        assert_eq!(next_ladder_tier(250.0, 300.0), None);
+        for (victim, award) in [(1.8, 5.0), (25.2, 5.0), (40.0, 10.0), (100.0, 25.0), (250.0, 50.0), (500.0, 100.0)] {
+            assert_eq!(ladder_kill_award(victim), award);
+        }
     }
 }

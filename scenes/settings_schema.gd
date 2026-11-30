@@ -78,11 +78,6 @@ const OPTIONS := [
 
 	# --- 地图与开局 ---------------------------------------------------------
 	{
-		"key": "map_side", "label": "地图边长", "hint": "正方形港区的边长，下一局重新生成道路、街区和边界。",
-		"kind": "number", "step": 12.0, "suffix": " 米", "integer": true,
-		"page": PAGE_GAMEPLAY, "group": "map", "apply": APPLY_NEXT,
-	},
-	{
 		"key": "giant_count", "label": "巨人数量", "hint": "场上同时出现的巨人数（含你自己）。",
 		"kind": "number", "step": 1.0, "suffix": " 名", "integer": true,
 		"page": PAGE_GAMEPLAY, "group": "map", "apply": APPLY_NEXT,
@@ -253,7 +248,7 @@ const OPTIONS := [
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_LIVE,
 	},
 	{
-		"key": "coin_reward_rate", "label": "掉落比例", "hint": "掉落金币折算成身高的比例。",
+		"key": "coin_reward_rate", "label": "掉落比例", "hint": "击倒掉落金币折算成分数的比例（按攻击者身高算）。",
 		"kind": "number", "step": 0.1, "suffix": " %", "percent": true, "modes": [2],
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_LIVE,
 	},
@@ -268,33 +263,16 @@ const OPTIONS := [
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
 	},
 	{
-		"key": "coin_growth_rate", "label": "金币成长",
-		"hint": "巨人阶段每捡一枚普通金币的身高增幅；高危、极危币按 2.5 / 5 倍折算。",
-		"kind": "number", "step": 1.0, "suffix": " %", "percent": true, "modes": [1], "advanced": true,
+		"key": "coin_score_rate", "label": "金币分值",
+		"hint": "巨人阶段每捡一枚普通币入账的分数；高危、极危币按 2.5 / 5 倍折算。攒满即跃迁到下一档身高。",
+		"kind": "number", "step": 0.1, "suffix": " 倍", "modes": [1], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
 	},
 	{
-		"key": "building_growth_rate", "label": "拆楼成长",
-		"hint": "巨人阶段每拆一栋楼的身高增幅；随机开局与身高分档仍会限制实际能长到的高度。",
-		"kind": "number", "step": 1.0, "suffix": " %", "percent": true, "modes": [1], "advanced": true,
+		"key": "building_score_rate", "label": "拆楼分值",
+		"hint": "巨人阶段每拆一栋楼入账的分数。",
+		"kind": "number", "step": 0.1, "suffix": " 分", "modes": [1], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
-	},
-	{
-		"key": "height_bands", "label": "身高分档", "hint": "按档位限制同时段最高身高。",
-		"kind": "toggle", "modes": [1], "advanced": true,
-		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
-	},
-	{
-		"key": "band_start", "label": "分档起始", "hint": "第一档的身高。",
-		"kind": "number", "step": 1.0, "suffix": " 米", "integer": true, "modes": [1], "advanced": true,
-		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
-		"requires": {"key": "height_bands", "equals": true},
-	},
-	{
-		"key": "band_step", "label": "分档间隔", "hint": "每档之间差多少。",
-		"kind": "number", "step": 1.0, "suffix": " 米", "integer": true, "modes": [1], "advanced": true,
-		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
-		"requires": {"key": "height_bands", "equals": true},
 	},
 	{
 		"key": "building_respawn", "label": "建筑刷新", "hint": "被拆的楼会不会重新长回来。",

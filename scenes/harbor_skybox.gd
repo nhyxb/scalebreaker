@@ -11,7 +11,12 @@ const BedroomShell := preload("res://scenes/skybox_bedroom.gd")
 const DistrictExpansion := preload("res://scenes/district_expansion.gd")
 const BEDROOM_SCALE := BedroomShell.BEDROOM_SCALE
 const DEFAULT_MAP_SIDE := 1418.0
+const DEFAULT_MAP_DEPTH := 2836.0
 const PALM_TRAY_WIDTH := 0.10
+const PALM_TRAY_DEPTH := 0.20
+# World Z of the harbour origin on the desk, unchanged from the original 10 cm square
+# tray. The extra 10 cm of depth extends entirely toward -Z, so the south edge stays at
+# the exact same desk position and never crowds the seated giant.
 const PALM_TRAY_OFFSET := 0.30
 
 var bedroom: Node3D
@@ -33,20 +38,26 @@ func _ready() -> void:
 	add_child(bedroom)
 	_anchor = bedroom.sandbox_anchor
 	ultra_giant_anchor = bedroom.ultra_giant_anchor
-	configure_tabletop(false, DEFAULT_MAP_SIDE)
+	configure_tabletop(false, DEFAULT_MAP_SIDE, DEFAULT_MAP_DEPTH)
 
 
 ## Map coordinates stay in harbour metres. The bedroom provides the tabletop scale.
-func configure_tabletop(palm_size: bool, map_side: float) -> float:
+## The tray mirrors the rectangular harbour: 10 cm wide (X) by 20 cm deep (Z), with the
+## south edge pinned where the original square tray ended and every extra metre grown
+## toward -Z (away from Yumeka).
+func configure_tabletop(palm_size: bool, map_side: float, map_depth: float = DEFAULT_MAP_DEPTH) -> float:
 	var room_scale := DEFAULT_MAP_SIDE / PALM_TRAY_WIDTH if palm_size else BEDROOM_SCALE
 	var base_depth := DistrictExpansion.sandbox_frame_depth(map_side * 0.5)
 	var tray_offset := PALM_TRAY_OFFSET if palm_size else 0.0
-	bedroom.configure_tray(room_scale, map_side, base_depth, tray_offset)
+	# Rectangle centre in harbour metres relative to the anchor, used to centre the
+	# contact shadow on the actual 10 x 20 cm footprint.
+	var tray_center_z := map_side * 0.5 - map_depth * 0.5
+	bedroom.configure_tray(room_scale, map_side, map_depth, tray_center_z, base_depth, tray_offset)
 	bedroom.scale = Vector3.ONE * room_scale
 	bedroom.position = -_anchor.position * room_scale
 	var corner := Vector3(BedroomShell.ROOM.x * 0.5, BedroomShell.ROOM.y - BedroomShell.DESK_TOP,
 			BedroomShell.ROOM_Z_MAX - _anchor.position.z) + Vector3.ONE * BedroomShell.WALL
-	return maxf(50000.0, corner.length() * room_scale + map_side * 2.0)
+	return maxf(50000.0, corner.length() * room_scale + maxf(map_side, map_depth) * 2.0)
 
 
 func mark_dirty() -> void:

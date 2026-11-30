@@ -870,6 +870,9 @@ pub struct HarborRound {
     building_clock: f64,
     building_respawns: Vec<(usize, f64)>,
     world_limit: f32,
+    /// Northern play edge of the rectangular harbour (negative Z, beyond the old
+    /// square rim). The south/east/west edges all stay at `world_limit`.
+    world_edge_north: f32,
     spawn_points: Vec<Vector3>,
     #[export]
     npc_scene: Option<Gd<PackedScene>>,
@@ -951,6 +954,7 @@ impl INode3D for HarborRound {
             building_clock: 0.0,
             building_respawns: Vec::new(),
             world_limit: 0.0,
+            world_edge_north: 0.0,
             spawn_points: Vec::new(),
             npc_scene: None,
             civilians: Vec::new(),
@@ -1037,6 +1041,7 @@ impl INode3D for HarborRound {
             self.total_buildings += usize::from(target.footprint.building);
         }
         self.world_limit = district.get("play_edge").to::<f32>();
+        self.world_edge_north = district.get("play_edge_north").to::<f32>();
         self.spawn_points = district
             .get("spawn_points")
             .to::<PackedVector3Array>()
@@ -1951,6 +1956,14 @@ impl HarborRound {
         self.world_limit
     }
 
+    /// Rectangular in-bounds test: inside the play walls inset by `clearance`.
+    /// X is symmetric; Z runs from the northern rim to the unchanged south edge.
+    fn inside_play_area(&self, at: Vector3, clearance: f32) -> bool {
+        at.x.abs() + clearance < self.world_limit
+            && at.z + clearance < self.world_limit
+            && -at.z + clearance < -self.world_edge_north
+    }
+
     /// Register or update a desk-hazard warning circle so Phase 4 AI (human & giant)
     /// and civilians immediately flee outside the strike zone without registering the
     /// hazard as an attackable giant/rival.
@@ -1978,6 +1991,8 @@ impl HarborRound {
     }
 
     /// Pick a city block with intact buildings or active actors for a desk hazard.
+    /// The poke is Yumeka's finger reaching the tray foreground, so targets stay inside
+    /// the original square footprint beside her — never the far northern expansion.
     #[func]
     fn pick_hazard_target(&self) -> Vector3 {
         let margin = (self.world_limit - 32.0).max(0.0);
@@ -2154,10 +2169,12 @@ impl HarborRound {
                 let push_speed = knockback_speed.max(0.0) * (0.55 + 0.45 * falloff);
                 let nudge = (reach - dist + 8.0).clamp(6.0, 28.0) * (0.45 + 0.55 * falloff);
                 let pushed = pos + out_dir * nudge;
+                let z_cap = (self.world_limit - 2.0).max(1.0);
+                let z_floor = (self.world_edge_north + 2.0).min(-1.0);
                 let clamped = Vector3::new(
                     pushed.x.clamp(-world_cap, world_cap),
                     pos.y + (3.0 + 6.0 * falloff),
-                    pushed.z.clamp(-world_cap, world_cap),
+                    pushed.z.clamp(z_floor, z_cap),
                 );
                 actor.body.set_global_position(clamped);
                 actor
@@ -2392,7 +2409,9 @@ impl HarborRound {
             } else {
                 eye_height
             };
-            let regular_far = (self.world_limit * 6.5 + height * 3.0).max(self.bedroom_far);
+            // The long side (depth) drives the far plane so the north rim stays covered.
+            let world_span = self.world_limit.max(-self.world_edge_north);
+            let regular_far = (world_span * 6.5 + height * 3.0).max(self.bedroom_far);
             if regular_far != self.regular_camera_far {
                 self.regular_camera_far = regular_far;
                 camera.set_far(regular_far);
@@ -2490,7 +2509,7 @@ impl HarborRound {
         let speed = (position.y * 1.6).clamp(0.45, 70.0);
         let mut next = position + direction * (speed * dt);
         next.x = next.x.clamp(-self.world_limit, self.world_limit);
-        next.z = next.z.clamp(-self.world_limit, self.world_limit);
+        next.z = next.z.clamp(self.world_edge_north, self.world_limit);
         next.y = next
             .y
             .clamp(SPECTATOR_MIN_HEIGHT, self.max_height.max(180.0) + 60.0);
@@ -2967,7 +2986,7 @@ impl HarborRound {
     fn giant_spawn_position(&self, nominal: Vector3, spacing: f32) -> Option<Vector3> {
         let clearance = GIANT_RADIUS * self.starting_scale + 0.3;
         let is_clear = |at: Vector3| {
-            at.x.abs().max(at.z.abs()) + clearance < self.world_limit
+            self.inside_play_area(at, clearance)
                 && self.clear_of_giants(at, (spacing - clearance).max(clearance))
                 && self
                     .target_grid
@@ -3035,7 +3054,7 @@ impl HarborRound {
                 giant_start + inward.rotated(Vector3::UP, sector as f32 * TAU / 8.0) * distance
             })
             .find(|&point| {
-                point.x.abs().max(point.z.abs()) + 0.6 < self.world_limit
+                self.inside_play_area(point, 0.6)
                     && self.clear_of_giants(point, 0.6)
                     && self
                         .target_grid
@@ -3271,6 +3290,7 @@ impl HarborRound {
                             random_heading()
                         };
                         let limit = (self.world_limit - 6.0).max(4.0);
+                        let z_low = (self.world_edge_north + 6.0).min(-4.0);
                         let distance = random_range(14.0, 30.0);
                         let mut goal = npc.position + away * distance;
                         if away.x.abs() > away.z.abs() {
@@ -3279,7 +3299,7 @@ impl HarborRound {
                             goal.x = npc.position.x + random_range(-4.0, 4.0);
                         }
                         goal.x = goal.x.clamp(-limit, limit);
-                        goal.z = goal.z.clamp(-limit, limit);
+                        goal.z = goal.z.clamp(z_low, limit);
                         npc.cover_goal = Some(goal);
                     }
                 }
@@ -4078,6 +4098,7 @@ impl HarborRound {
             radius,
             threats,
             self.world_limit,
+            self.world_edge_north,
             heading,
             blocked,
             |yaw| actor.memory.escape_blocked(yaw),
@@ -4122,7 +4143,7 @@ impl HarborRound {
             })
             .map(|target| target.footprint)
             .collect();
-        route::plan(from, goal, &obstacles, radius, self.world_limit)
+        route::plan(from, goal, &obstacles, radius, self.world_limit, self.world_edge_north)
     }
 
     /// Queues an AI route instead of planning it inside the actor update. At sixty actors
@@ -4269,7 +4290,10 @@ impl HarborRound {
             let roam_crush = roam_without_scenery && self.can_crush_buildings(actor);
             let forward = Vector3::FORWARD.rotated(Vector3::UP, actor.body.get_rotation().y);
             let limit = (self.world_limit - radius).max(0.0);
-            let inside_wall = |goal: Vector3| goal.x.abs().max(goal.z.abs()) < limit;
+            let z_low = (self.world_edge_north + radius).min(0.0);
+            let inside_wall = |goal: Vector3| {
+                goal.x.abs() < limit && goal.z < limit && goal.z > z_low
+            };
             actor.replan_in = 0.0;
             // Prefer forward-sector patrol goals (+/- ~68 deg) when moving freely in open space
             // so roaming giants follow natural continuous arcs instead of reversing 180 deg.
@@ -5008,6 +5032,7 @@ mod tests {
             3.0,
             &threats,
             704.0,
+            -704.0,
             0.0,
             |_| false,
             |_| false,
@@ -5032,6 +5057,7 @@ mod tests {
             3.0,
             &[(Vector3::new(660.0, 0.0, 0.0), 60.0)],
             704.0,
+            -704.0,
             0.0,
             |_| false,
             |_| false,
@@ -5052,6 +5078,7 @@ mod tests {
             3.0,
             &threats,
             704.0,
+            -704.0,
             0.0,
             |_| true,
             |_| false,
@@ -5066,6 +5093,7 @@ mod tests {
             3.0,
             &[(Vector3::new(0.0, 0.0, -40.0), 30.0)],
             704.0,
+            -704.0,
             0.0,
             |_| false,
             |yaw| (yaw - PI).abs() < 0.55,

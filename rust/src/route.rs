@@ -136,6 +136,7 @@ pub fn plan(
     obstacles: &[Footprint],
     radius: f32,
     world_limit: f32,
+    world_edge_north: f32,
 ) -> Vec<Vector3> {
     SCRATCH.with(|scratch| {
         plan_with(
@@ -145,6 +146,7 @@ pub fn plan(
             obstacles,
             radius,
             world_limit,
+            world_edge_north,
             false,
         )
     })
@@ -157,6 +159,7 @@ fn plan_with(
     obstacles: &[Footprint],
     radius: f32,
     world_limit: f32,
+    world_edge_north: f32,
     scan_all: bool,
 ) -> Vec<Vector3> {
     let span = (goal.x - start.x).abs().max((goal.z - start.z).abs());
@@ -166,10 +169,11 @@ fn plan_with(
     let lower = Vector2::new(start.x.min(goal.x) - margin, start.z.min(goal.z) - margin);
     let upper = Vector2::new(start.x.max(goal.x) + margin, start.z.max(goal.z) + margin);
     let (min_x, max_x, min_z, max_z, cols, rows) = loop {
-        let low = |value: f32| (value.max(-world_limit) / cell).ceil() * cell;
-        let high = |value: f32| (value.min(world_limit) / cell).floor() * cell;
-        let (min_x, max_x) = (low(lower.x), high(upper.x));
-        let (min_z, max_z) = (low(lower.y), high(upper.y));
+        // X is symmetric; Z runs from the northern rim to the south edge.
+        let low = |value: f32, bound: f32| (value.max(bound) / cell).ceil() * cell;
+        let high = |value: f32, bound: f32| (value.min(bound) / cell).floor() * cell;
+        let (min_x, max_x) = (low(lower.x, -world_limit), high(upper.x, world_limit));
+        let (min_z, max_z) = (low(lower.y, world_edge_north), high(upper.y, world_limit));
         let cols = ((max_x - min_x) / cell).round() as usize + 1;
         let rows = ((max_z - min_z) / cell).round() as usize + 1;
         if cols <= MAX_GRID_SIDE && rows <= MAX_GRID_SIDE {
@@ -429,6 +433,7 @@ mod tests {
             &[wall],
             GIANT_RADIUS,
             704.0,
+            -704.0,
         );
         assert!(route.iter().any(|point| wall.touches(*point, 1.0)));
         assert_eq!(route.first().unwrap().z, -18.0);
@@ -447,6 +452,7 @@ mod tests {
             &[building],
             GIANT_RADIUS,
             704.0,
+            -704.0,
         );
         assert!(
             route
@@ -469,6 +475,7 @@ mod tests {
             &[tower],
             GIANT_RADIUS,
             704.0,
+            -704.0,
         );
         assert!(!route.is_empty());
         assert!(route.first().unwrap().z <= -592.0);
@@ -509,7 +516,7 @@ mod tests {
             ),
             (Vector3::new(0.0, 0.0, 16.0), Vector3::new(0.0, 0.0, -18.0)),
         ] {
-            let bucketed = plan(start, goal, &obstacles, GIANT_RADIUS, 704.0);
+            let bucketed = plan(start, goal, &obstacles, GIANT_RADIUS, 704.0, -704.0);
             let full = SCRATCH.with(|scratch| {
                 plan_with(
                     &mut scratch.borrow_mut(),
@@ -518,6 +525,7 @@ mod tests {
                     &obstacles,
                     GIANT_RADIUS,
                     704.0,
+                    -704.0,
                     true,
                 )
             });
@@ -538,6 +546,7 @@ mod tests {
             &obstacles,
             GIANT_RADIUS,
             704.0,
+            -704.0,
         );
         assert!(!route.is_empty());
         let touches = counters::touches();

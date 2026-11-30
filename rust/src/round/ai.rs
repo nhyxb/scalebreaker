@@ -375,12 +375,18 @@ pub(super) fn escape_direction(
     radius: f32,
     threats: &[(Vector3, f32)],
     world_limit: f32,
+    world_edge_north: f32,
     heading_yaw: f32,
     blocked: impl Fn(Vector3) -> bool,
     blacklisted: impl Fn(f32) -> bool,
 ) -> Vector3 {
     let probe_len = (radius * 2.5 + 6.0).max(8.0);
-    let edge_of = |point: Vector3| world_limit - point.x.abs().max(point.z.abs());
+    // Distance to the nearest wall of the rectangular harbour.
+    let edge_of = |point: Vector3| {
+        (world_limit - point.x.abs())
+            .min(world_limit - point.z)
+            .min(point.z - world_edge_north)
+    };
     let heading = Vector3::FORWARD.rotated(Vector3::UP, heading_yaw);
     let mut best: Option<(f32, Vector3)> = None;
     let mut fallback: Option<(f32, Vector3)> = None;

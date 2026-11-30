@@ -7,7 +7,7 @@ use godot::prelude::*;
 use std::time::Instant;
 
 use crate::round::{HarborRound, PlayerRole};
-use crate::rules::Mode;
+use crate::rules::{MAP_DEPTH, MAP_WIDTH, Mode};
 use crate::settings::{AudioSettings, GameSettings};
 
 const OVERVIEW_DRAW_DISTANCE: f32 = if cfg!(target_os = "android") {
@@ -24,9 +24,10 @@ const DEFAULT_VIEW_DISTANCE: f32 = if cfg!(target_os = "android") {
 } else {
     300.0
 };
-/// Fraction of `map_side` where the haze starts and fully resolves. On the 1,418 m harbour,
-/// 0.52 / 1.12 push the haze past the island core (~737 m / ~1,588 m) so the city stays crisp
-/// while the outer sea blends gently into the warm bedroom skybox.
+/// Fraction of the map's long side where the haze starts and fully resolves. On the
+/// 2,836 m deep harbour, 0.52 / 1.12 push the haze past the northern districts
+/// (~1,475 m / ~3,176 m) so the city stays crisp while the outer sea blends gently
+/// into the warm bedroom skybox.
 const FOG_MAP_BEGIN: f32 = 0.52;
 const FOG_MAP_END: f32 = 1.12;
 /// Extra horizontal slack per metre of camera altitude at or above the shipped view distance,
@@ -95,7 +96,7 @@ pub struct HarborGame {
     #[init(val = -1.0)]
     fog_camera_height: f32,
     #[init(val = -1.0)]
-    fog_map_side: f32,
+    fog_map_span: f32,
 }
 
 #[godot_api]
@@ -203,7 +204,7 @@ impl HarborGame {
         self.stop_gameplay_sfx();
         self.clear_map();
         let settings = self.settings[mode as usize];
-        let bedroom_far = self.configure_tabletop(mode.uses_palm_tabletop(), settings.map_side);
+        let bedroom_far = self.configure_tabletop(mode.uses_palm_tabletop(), MAP_WIDTH, MAP_DEPTH);
         let mut round = self
             .round_scene
             .as_ref()
@@ -221,7 +222,8 @@ impl HarborGame {
             giant.set("_use_player_vrm", &true.to_variant());
         }
         let mut district = round.get_node_as::<Node3D>("District");
-        district.set("map_side", &settings.map_side.to_variant());
+        district.set("map_side", &MAP_WIDTH.to_variant());
+        district.set("map_depth", &MAP_DEPTH.to_variant());
         district.set("micro_ground", &mode.has_growth().to_variant());
         {
             let mut slot = self.base_mut().get_node_as::<Node3D>("MapSlot");
@@ -275,7 +277,7 @@ impl HarborGame {
         self.unpause_tree();
         self.stop_gameplay_sfx();
         self.clear_map();
-        self.configure_tabletop(false, GameSettings::default().map_side);
+        self.configure_tabletop(false, MAP_WIDTH, MAP_DEPTH);
         let preview = self.district_scene.as_ref().unwrap().instantiate().unwrap();
         {
             let base = self.base_mut();
@@ -423,14 +425,15 @@ impl HarborGame {
         }
     }
 
-    fn configure_tabletop(&self, palm: bool, map_side: i32) -> f32 {
+    fn configure_tabletop(&self, palm: bool, map_width: f32, map_depth: f32) -> f32 {
         self.base()
             .get_node_as::<Node>("Skybox")
             .call(
                 "configure_tabletop",
                 &[
                     palm.to_variant(),
-                    (map_side as f32).to_variant(),
+                    map_width.to_variant(),
+                    map_depth.to_variant(),
                 ],
             )
             .to::<f32>()
@@ -524,14 +527,14 @@ impl HarborGame {
         let camera_height = camera.get_global_position().y.max(0.0);
         if (draw_distance - self.fog_draw_distance).abs() < 0.05
             && (camera_height - self.fog_camera_height).abs() < 0.25
-            && self.fog_map_side > 0.0
+            && self.fog_map_span > 0.0
         {
             return;
         }
-        let map_side = self
+        let map_span = self
             .base()
             .get_node_or_null("MapSlot/Round/District")
-            .map(|node| node.get("map_side"))
+            .map(|node| node.get("map_depth"))
             .and_then(|value| {
                 value
                     .try_to::<f32>()
@@ -541,8 +544,8 @@ impl HarborGame {
             .unwrap_or(0.0);
         self.fog_draw_distance = draw_distance;
         self.fog_camera_height = camera_height;
-        self.fog_map_side = map_side;
-        let (begin, end) = view_fog_bounds(draw_distance, camera_height, map_side);
+        self.fog_map_span = map_span;
+        let (begin, end) = view_fog_bounds(draw_distance, camera_height, map_span);
         let density = view_fog_density(draw_distance);
         if let Some(mut env) = self
             .base()
@@ -570,11 +573,12 @@ impl HarborGame {
 #[cfg(test)]
 mod tests {
     use super::{DEFAULT_VIEW_DISTANCE, view_fog_bounds, view_fog_density};
+    use crate::rules::MAP_DEPTH;
 
     #[test]
     fn view_fog_veils_the_draw_boundary_while_keeping_feet_clear_at_altitude() {
         for draw in [40.0, 200.0] {
-            let (begin, end) = view_fog_bounds(draw, 1.5, 1418.0);
+            let (begin, end) = view_fog_bounds(draw, 1.5, MAP_DEPTH);
             assert!(begin > 0.0 && begin < end);
             assert!(end < draw, "under the shipped view distance fog still matches it");
         }
@@ -587,21 +591,22 @@ mod tests {
 
     #[test]
     fn view_fog_is_pushed_to_the_island_rim_on_big_maps() {
-        // The shipped 1,418 m harbour: haze starts past the city core, not at the old 252 m.
-        let (begin, end) = view_fog_bounds(300.0, 1.5, 1418.0);
-        assert!(begin > 400.0 && begin < end);
-        assert!(end > 700.0);
-        // A bigger island scales with it, and everything stays inside the far plane.
+        // The shipped 2,836 m deep harbour: haze starts past the southern core, not at
+        // the old 252 m.
+        let (begin, end) = view_fog_bounds(300.0, 1.5, MAP_DEPTH);
+        assert!(begin > 1000.0 && begin < end);
+        assert!(end > 2000.0);
+        // A smaller island scales with it, and everything stays inside the far plane.
         let (far_begin, far_end) = view_fog_bounds(460.0, 1.5, 1900.0);
-        assert!(far_end > end && far_begin > begin);
+        assert!(far_end < end && far_begin < begin);
         assert!(far_end < 2500.0);
         // The 460 m overview keeps its own 0.92 of the draw distance when the map is small.
         let (small_begin, small_end) = view_fog_bounds(460.0, 1.5, 300.0);
         assert!(small_begin < 400.0 && small_end < 460.0);
-        // A 500 m giant overlooking the whole 1,418 m map (camera ~560 m high) sees clear city
-        // well past 1,000 m with full fog pushed beyond 1,900 m.
-        let (giant500_begin, giant500_end) = view_fog_bounds(300.0, 560.0, 1418.0);
-        assert!(giant500_begin > 1000.0 && giant500_end > 1900.0);
+        // A 500 m giant overlooking the whole 2,836 m map (camera ~560 m high) sees clear
+        // city well past 1,000 m with full fog pushed beyond 3,100 m.
+        let (giant500_begin, giant500_end) = view_fog_bounds(300.0, 560.0, MAP_DEPTH);
+        assert!(giant500_begin > 1000.0 && giant500_end > 3100.0);
         // Default and overview view distances clear the fog density so the diorama wood frame
         // has no white edge glow, while lowered view distances restore boundary fog.
         assert_eq!(view_fog_density(DEFAULT_VIEW_DISTANCE), 0.0);

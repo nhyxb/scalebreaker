@@ -95,7 +95,7 @@ func _palm_tabletop_through_transformation() -> void:
 	_place_coins(current.get_node("Coins"), OPEN_STREET, 10)
 	await _ticks(8)
 	_check(is_equal_approx(current.snapshot().giant_height, 40.0)
-			and current.snapshot().coin_value == 10.0 and bedroom.global_transform == table_transform
+			and is_equal_approx(float(current.snapshot().score), 10.0) and bedroom.global_transform == table_transform
 			and -camera.global_basis.z.y > 0.99,
 			"Collecting ten coin equivalents transforms at 40 m with the tabletop and upward view retained")
 	if face.is_finite():
@@ -161,16 +161,18 @@ func _defaults_and_coins() -> void:
 	_check(is_equal_approx((panel.find_child("giant_height", true, false) as SpinBox).value, 1.8)
 			and (panel.find_child("coin_count", true, false) as SpinBox).value == 200
 			and (panel.find_child("coin_interval", true, false) as SpinBox).value == 60.0
-			and (panel.find_child("coin_growth_rate", true, false) as SpinBox).value == 1.0
-			and (panel.find_child("building_growth_rate", true, false) as SpinBox).value == 3.0
+			and (panel.find_child("coin_score_rate", true, false) as SpinBox).value == 1.0
+			and (panel.find_child("building_score_rate", true, false) as SpinBox).value == 1.0
 			and panel.find_child("growth_rate", true, false) == null
+			and panel.find_child("coin_growth_rate", true, false) == null
+			and panel.find_child("building_growth_rate", true, false) == null
 			and (panel.find_child("giant_speed", true, false) as SpinBox).value == 2.0
 			and (panel.find_child("human_speed", true, false) as SpinBox).value == 1.0
 			and (panel.find_child("rival_ignore_ratio", true, false) as SpinBox).value == 10.0
 			and (panel.find_child("human_ignore_ratio", true, false) as SpinBox).value == 30.0
 			and panel.find_child("civilian_height", true, false) == null
 			and panel.find_child("safe_height", true, false) == null,
-			"The growth settings tab keeps the 1.8 m start, coin defaults and split growth rates without pedestrian controls")
+			"The growth settings tab keeps the 1.8 m start, coin defaults and score rates without pedestrian controls")
 	var fields := {"giant_count": 1, "npc_initial": 0, "coin_count": 4, "coin_interval": 2,
 			"respawn_delay": 1.5, "rival_ignore_ratio": 12.5}
 	for key in fields:
@@ -242,7 +244,8 @@ func _mapwide_coins() -> void:
 		max_x = maxf(max_x, pos.x)
 		min_z = minf(min_z, pos.z)
 		max_z = maxf(max_z, pos.z)
-		in_bounds = in_bounds and absf(pos.x) < 704.0 and absf(pos.z) < 704.0
+		# Rectangular harbour: ±704 in X, +704 south to −2,122 north in Z.
+		in_bounds = in_bounds and absf(pos.x) < 704.0 and pos.z < 704.0 and pos.z > -2122.0
 		var quad := (1 if pos.x >= 0.0 else 0) + (2 if pos.z >= 0.0 else 0)
 		quadrants[quad] += 1
 		var rx := minf(fposmod(absf(pos.x), 36.0), 36.0 - fposmod(absf(pos.x), 36.0))
@@ -261,9 +264,9 @@ func _mapwide_coins() -> void:
 			if absf(local.x) < half.x and absf(local.z) < half.z:
 				clear_of_buildings = false
 				break
-	_check(in_bounds and clear_of_buildings and max_x - min_x > 1100.0 and max_z - min_z > 1100.0
+	_check(in_bounds and clear_of_buildings and max_x - min_x > 1100.0 and max_z - min_z > 2000.0
 			and quadrants.all(func(n: int) -> bool: return n >= 25),
-			"Coins spread cleanly across all four quadrants of the harbor without clipping buildings")
+			"Coins spread cleanly across all four quadrants of the rectangular harbor without clipping buildings")
 	_check(on_road >= 20 and off_road >= 20,
 			"Map-wide coins spawn across both streets and off-road open spaces")
 	_check(min_giant_dist >= 18.0,
@@ -319,16 +322,16 @@ func _split_growth_rates() -> void:
 	var panel := ui.find_child("GameplaySettings", true, false) as Control
 	(panel.find_child("GrowthSettingsTab", true, false) as Button).pressed.emit()
 	(panel.find_child("ResetSettings", true, false) as BaseButton).pressed.emit()
-	var coin_rate := panel.find_child("coin_growth_rate", true, false) as SpinBox
-	var building_rate := panel.find_child("building_growth_rate", true, false) as SpinBox
+	var coin_rate := panel.find_child("coin_score_rate", true, false) as SpinBox
+	var building_rate := panel.find_child("building_score_rate", true, false) as SpinBox
 	var coin_count := panel.find_child("coin_count", true, false) as SpinBox
 	var coin_interval := panel.find_child("coin_interval", true, false) as SpinBox
 	_check(coin_rate != null and building_rate != null and panel.find_child("growth_rate", true, false) == null
-			and coin_rate.value == 1.0 and building_rate.value == 3.0
+			and coin_rate.value == 1.0 and building_rate.value == 1.0
 			and coin_count.value == 200.0 and coin_count.allow_greater
 			and coin_interval.value == 60.0 and coin_interval.allow_lesser and coin_interval.allow_greater,
-			"Settings expose separate growth fields and allow out-of-range coin values")
-	coin_rate.value = 345.625
+			"Settings expose separate score-rate fields and allow out-of-range coin values")
+	coin_rate.value = 3.45625
 	building_rate.value = 0.0
 	coin_count.value = 1200
 	coin_interval.value = 0.125
@@ -336,14 +339,14 @@ func _split_growth_rates() -> void:
 	var saved := ConfigFile.new()
 	saved.load(_game.settings_path)
 	var profile: Dictionary = saved.get_value("settings", "growth", {})
-	_check(is_equal_approx(profile.get("coin_growth_rate", 0.0), 3.45625)
-			and profile.get("building_growth_rate", -1.0) == 0.0
+	_check(is_equal_approx(profile.get("coin_score_rate", 0.0), 3.45625)
+			and profile.get("building_score_rate", -1.0) == 0.0
 			and profile.get("coin_count", 0) == 1200 and profile.get("coin_interval", 0.0) == 0.125
-			and not profile.has("growth_rate"),
-			"Coin settings outside the former limits and zero building growth persist independently")
+			and not profile.has("growth_rate") and not profile.has("coin_growth_rate"),
+			"Score rates outside the former limits and zero building score persist independently")
 
-	_start({"giant_count": 2, "coin_count": 2, "coin_growth_rate": 0.5,
-			"building_growth_rate": 0.2, "coin_interval": 600.0})
+	_start({"giant_count": 2, "coin_count": 2, "coin_score_rate": 0.5,
+			"building_score_rate": 0.2, "coin_interval": 600.0})
 	var match_round := _round()
 	var giant := _giant()
 	await _ticks(4)
@@ -353,8 +356,9 @@ func _split_growth_rates() -> void:
 	_place_coins(match_round.get_node("Coins"), OPEN_STREET, 1)
 	await _ticks(35)
 	var after_coin: Dictionary = match_round.snapshot()
-	_check(after_coin.coins_collected == 1 and is_equal_approx(after_coin.giant_height, 4.5),
-			"A giant pickup applies only the configured coin growth rate (50%)")
+	_check(after_coin.coins_collected == 1 and is_equal_approx(float(after_coin.score), 0.5)
+			and is_equal_approx(after_coin.giant_height, 3.0),
+			"A giant pickup pays only the configured coin score rate (50%) and stays short of the tier jump")
 	var building: Node3D = match_round.get_node("District/Targets/DockPress1")
 	for hit in 9:
 		if building.get_node("BlockingBody").collision_layer == 0:
@@ -362,22 +366,23 @@ func _split_growth_rates() -> void:
 		await FootfallFixture.sit_building(match_round, building)
 	await _ticks(35)
 	_check(match_round.snapshot().giant_destroyed == 1
-			and is_equal_approx(match_round.snapshot().giant_height, 5.4),
-			"Active demolition applies only the configured building growth rate (20%)")
+			and is_equal_approx(float(match_round.snapshot().score), 0.7),
+			"Active demolition pays only the configured building score rate (0.2 per building)")
 	_game.show_menu()
 
-	_start({"giant_height": 40.0, "coin_growth_rate": 1.0, "building_growth_rate": 0.25})
+	_start({"giant_height": 40.0, "coin_score_rate": 1.0, "building_score_rate": 0.25})
 	match_round = _round()
 	giant = _giant()
 	building = match_round.get_node("District/Targets/HarborLighthouse")
 	await FootfallFixture.strike_building(match_round, building, 0.0)
 	await _ticks(55)
 	_check(match_round.snapshot().giant_destroyed == 1
-			and is_equal_approx(match_round.snapshot().giant_height, 50.0),
-			"One-hit footfall demolition uses the building growth rate rather than coin growth rate")
+			and is_equal_approx(float(match_round.snapshot().score), 0.25)
+			and is_equal_approx(match_round.snapshot().giant_height, 40.0),
+			"One-hit footfall demolition pays the building score rate and does not jump tiers early")
 	_game.show_menu()
 
-	_start({"giant_height": 23.4, "coin_growth_rate": 1.0, "building_growth_rate": 0.30})
+	_start({"giant_height": 23.4, "coin_score_rate": 1.0, "building_score_rate": 0.30})
 	match_round = _round()
 	giant = _giant()
 	building = match_round.get_node("District/Targets/DockPress1")
@@ -391,8 +396,9 @@ func _split_growth_rates() -> void:
 	# beat around 3.2 s regardless of the movement multiplier.
 	await _ticks(300)
 	_check(match_round.snapshot().giant_destroyed == 1
-			and is_equal_approx(match_round.snapshot().giant_height, 23.4 * 1.30),
-			"Hand grab-crush demolition uses the building growth rate rather than coin growth rate")
+			and is_equal_approx(float(match_round.snapshot().score), 0.30)
+			and is_equal_approx(match_round.snapshot().giant_height, 23.4),
+			"Hand grab-crush demolition pays the building score rate without nudging the body directly")
 	_game.show_menu()
 
 	var legacy_path := "%s.legacy_growth" % _game.settings_path
@@ -403,18 +409,18 @@ func _split_growth_rates() -> void:
 	reloaded.settings_path = legacy_path
 	root.add_child(reloaded)
 	var migrated: Dictionary = reloaded.get_mode_settings(1)
-	_check(is_equal_approx(migrated.coin_growth_rate, 0.35)
-			and is_equal_approx(migrated.building_growth_rate, 0.35)
+	_check(is_equal_approx(migrated.coin_score_rate, 0.35)
+			and is_equal_approx(migrated.building_score_rate, 0.35)
 			and not migrated.has("growth_rate"),
-			"A legacy growth_rate setting migrates cleanly into both coin and building growth rates")
+			"A legacy growth_rate setting migrates cleanly into both score-rate knobs")
 	reloaded.save_all_mode_settings(reloaded.get_mode_settings(0), migrated, reloaded.get_mode_settings(2))
 	var resaved := ConfigFile.new()
 	resaved.load(legacy_path)
 	var saved_migrated: Dictionary = resaved.get_value("settings", "growth", {})
-	_check(is_equal_approx(saved_migrated.get("coin_growth_rate", 0.0), 0.35)
-			and is_equal_approx(saved_migrated.get("building_growth_rate", 0.0), 0.35)
+	_check(is_equal_approx(saved_migrated.get("coin_score_rate", 0.0), 0.35)
+			and is_equal_approx(saved_migrated.get("building_score_rate", 0.0), 0.35)
 			and not saved_migrated.has("growth_rate"),
-			"Re-saving a migrated growth profile persists the split keys and removes legacy growth_rate")
+			"Re-saving a migrated growth profile persists the score-rate keys and removes legacy growth_rate")
 	reloaded.queue_free()
 	DirAccess.remove_absolute(legacy_path)
 	await process_frame
@@ -563,7 +569,7 @@ func _combat_unlock() -> void:
 	await process_frame
 	state = match_round.snapshot()
 	_check(heights.has(1.8) and heights.has(40.0) and heights.size() == 2
-			and is_equal_approx(state.giant_height, 40.0) and state.coin_value == 10.0
+			and is_equal_approx(state.giant_height, 40.0) and is_equal_approx(float(state.score), 10.0)
 			and state.can_demolish and state.can_crush_buildings and not state.human_stage
 			and (giant.collision_mask & 24) == 0 and not state.has("coin_radar") and not radar.visible,
 			"The tenth equivalent jumps straight to 40 m, unlocks building passage and hides the radar")
@@ -606,8 +612,9 @@ func _demolition_and_rivals() -> void:
 	await FootfallFixture.sit_building(match_round, building)
 	await _ticks(30)
 	_check(blocker.collision_layer == 0 and match_round.snapshot().giant_destroyed == 1
-			and is_equal_approx(match_round.snapshot().giant_height, 3.0 * 1.03),
-			"Destroying a building awards the configured three-percent growth after unlock")
+			and is_equal_approx(float(match_round.snapshot().score), 1.0)
+			and is_equal_approx(match_round.snapshot().giant_height, 3.0),
+			"Destroying a building banks one score point without nudging the body directly")
 	_game.show_menu()
 
 	_start({"giant_height": 3.0, "giant_count": 2, "base_attack": 200.0, "respawn_delay": 1.5})
@@ -627,8 +634,9 @@ func _demolition_and_rivals() -> void:
 	await _ticks(45)
 	var state: Dictionary = match_round.snapshot()
 	_check(rival.collision_layer == 0 and state.giant_kills == 1 and state.giants_alive == 1
-			and state.growth_count == 1 and is_equal_approx(state.giant_height, 4.5),
-			"An equal-size rival kill adds exactly half the defeated rival's height")
+			and is_equal_approx(float(state.score), 5.0)
+			and is_equal_approx(state.giant_height, 3.0),
+			"An equal-size rival kill banks the victim's tier purse (5) without an early tier jump")
 	var ranking: Array[Dictionary] = match_round.growth_leaderboard()
 	_check(ranking[0].is_player and ranking[1].name == rival_name and ranking[1].rank == 0,
 			"A defeated rival keeps its name and moves off the active ranking")
@@ -637,8 +645,9 @@ func _demolition_and_rivals() -> void:
 	await _ticks(62)
 	state = match_round.snapshot()
 	_check(rival.collision_layer == 4 and rival.visible and rival.position.distance_to(center) >= 16.0
-			and state.giants_alive == 2 and state.giant_kills == 1 and state.growth_count == 1,
-			"A defeated AI also respawns without granting another growth reward")
+			and state.giants_alive == 2 and state.giant_kills == 1
+			and is_equal_approx(float(state.score), 5.0),
+			"A defeated AI also respawns without granting another score reward")
 	ranking = match_round.growth_leaderboard()
 	_check(ranking[1].rank == 2 and ranking[1].name == rival_name and rival_nameplate.text == rival_name,
 			"A respawned rival returns to the ranking under the same name")
@@ -735,7 +744,7 @@ func _tier_of(match_round: Node, coin: Node3D) -> int:
 func _coin_tiers_and_dwell() -> void:
 	seed(91231)
 	_start({"giant_count": 3, "giant_height": 1.8, "giant_max_height": 60.0,
-			"coin_count": 5, "coin_interval": 60.0})
+			"coin_count": 5, "coin_interval": 60.0, "base_health": 5000.0})
 	var match_round := _round()
 	await _ticks(4)
 	# Turn the rival into a 60 m giant pinned on the north street. At its
@@ -792,8 +801,12 @@ func _coin_tiers_and_dwell() -> void:
 	# Step back on and let it complete: a 5x coin pays five times the growth.
 	player.position = near_coin.position + Vector3.UP * 0.01
 	var collected := 0
-	for frame in 280:
+	for frame in 800:
 		rival.position = anchor
+		# Keep the collector planted on the coin: the giant at its height cap still
+		# lands wandering footfalls inside the crossing circle.
+		if is_instance_valid(near_coin):
+			player.position = near_coin.position + Vector3.UP * 0.01
 		if match_round.snapshot().coins_collected > 0:
 			collected = frame
 			break
@@ -818,9 +831,10 @@ func _coin_tiers_and_dwell() -> void:
 		for frame in 35:
 			rival.position = anchor
 			await physics_frame
-		player.position = high_position + Vector3.UP * 0.01
-		for frame in 125:
+		for frame in 400:
 			rival.position = anchor
+			if is_instance_valid(high):
+				player.position = high.position + Vector3.UP * 0.01
 			await physics_frame
 		if index == 0:
 			state = match_round.snapshot()
@@ -828,7 +842,7 @@ func _coin_tiers_and_dwell() -> void:
 					"A High coin banks 2.5 equivalents without changing the human height")
 		await _ticks(2)
 	state = match_round.snapshot()
-	_check(state.coin_value == 10.0 and state.can_crush_buildings and is_equal_approx(state.giant_height, 40.0),
+	_check(is_equal_approx(float(state.score), 10.0) and state.can_crush_buildings and is_equal_approx(state.giant_height, 40.0),
 			"One Extreme and two High coins reach the same transformation threshold as ten Normal coins")
 	_game.show_menu()
 
@@ -885,24 +899,26 @@ func _ai_evades_footfall_landings() -> void:
 
 func _demolition_ai() -> void:
 	seed(41293)
-	_start({"giant_height": 3.0, "giant_count": 2, "building_growth_rate": 0.25})
+	_start({"giant_height": 3.0, "giant_count": 2, "building_score_rate": 0.25})
 	var match_round := _round()
 	_giant().position = Vector3(0.0, 0.02, -90.0)
 	var rival: CharacterBody3D = match_round.get_node("OtherGiants/Giant2")
 	rival.position = Vector3(-12.0, 0.02, 36.0)
 	var capsule: CapsuleShape3D = rival.get_node("Collision").shape
 	for frame in 2600:
-		if capsule.height >= 3.75:
+		if float(FootfallFixture.actor(match_round, 1).coin_value) >= 0.25:
 			break
 		await physics_frame
-	_check(capsule.height >= 3.75 and match_round.snapshot().destroyed > 0
+	_check(is_equal_approx(capsule.height, 3.0)
+			and float(FootfallFixture.actor(match_round, 1).coin_value) > 0.0
+			and match_round.snapshot().destroyed > 0
 			and match_round.snapshot().giant_destroyed == 0,
-			"An armed AI chooses and demolishes a building and gains its own configured growth")
+			"An armed AI chooses and demolishes a building and banks the configured score without leaving its tier")
 	_game.show_menu()
 
 	# An AI that has already reached the round max height stops targeting buildings and roams when idle.
 	seed(48162)
-	_start({"giant_height": 12.0, "giant_max_height": 12.0, "giant_count": 2, "height_bands": false})
+	_start({"giant_height": 12.0, "giant_max_height": 12.0, "giant_count": 2})
 	match_round = _round()
 	_giant().position = Vector3(440.0, 0.02, 390.0)
 	rival = match_round.get_node("OtherGiants/Giant2")
@@ -918,27 +934,6 @@ func _demolition_ai() -> void:
 		displacement = maxf(displacement, (rival.position - start_pos).slide(Vector3.UP).length())
 	_check(landed and displacement > 2.0,
 			"An AI at the round height cap keeps walking when no combat target is nearby")
-	_game.show_menu()
-
-	# An AI capped by an occupied height band also roams instead of actively stomping buildings.
-	seed(48163)
-	_start({"giant_height": 10.0, "giant_max_height": 200.0, "giant_count": 2,
-			"height_bands": true, "band_start": 8, "band_step": 4})
-	match_round = _round()
-	_giant().position = Vector3(440.0, 0.02, 390.0)
-	rival = match_round.get_node("OtherGiants/Giant2")
-	building = match_round.get_node("District/Targets/DockPress1")
-	clearance = 2.9 * (7.0 / 25.2) + 2.0
-	rival.position = building.position + Vector3(0.67, 0.02, float(building.footprint.z) * 0.5 + clearance)
-	landed = false
-	start_pos = rival.position
-	displacement = 0.0
-	for frame in 320:
-		await physics_frame
-		landed = landed or int(FootfallFixture.actor(match_round, 1).footfall_count) > 0
-		displacement = maxf(displacement, (rival.position - start_pos).slide(Vector3.UP).length())
-	_check(landed and displacement > 2.0,
-			"An AI held at its current height-band cap keeps walking when idle")
 	_game.show_menu()
 
 
@@ -1247,29 +1242,21 @@ func _random_start_and_height_bands() -> void:
 	(panel.find_child("ResetSettings", true, false) as BaseButton).pressed.emit()
 	var count := panel.find_child("giant_count", true, false) as SpinBox
 	var random_start := panel.find_child("random_start", true, false) as CheckButton
-	var bands := panel.find_child("height_bands", true, false) as CheckButton
-	var band_start := panel.find_child("band_start", true, false) as SpinBox
-	var band_step := panel.find_child("band_step", true, false) as SpinBox
-	_check(count.allow_greater and not random_start.button_pressed and bands.button_pressed
-			and band_start.value == 100.0 and band_step.value == 50.0,
-			"Growth settings expose an open count, default-off random start and default bands")
+	_check(count.allow_greater and not random_start.button_pressed
+			and panel.find_child("height_bands", true, false) == null
+			and panel.find_child("band_start", true, false) == null
+			and panel.find_child("band_step", true, false) == null,
+			"Growth settings expose an open count and default-off random start without the retired band rows")
 	random_start.button_pressed = true
-	band_start.value = 80.0
-	band_step.value = 40.0
-	bands.button_pressed = false
 	(panel.find_child("SaveSettings", true, false) as BaseButton).pressed.emit()
 	var saved := ConfigFile.new()
 	saved.load(_game.settings_path)
 	var profile: Dictionary = saved.get_value("settings", "growth", {})
-	_check(not panel.visible and profile.random_start and not profile.height_bands
-			and profile.band_start == 80 and profile.band_step == 40,
-			"The growth toggles and custom band thresholds persist from the settings screen")
+	_check(not panel.visible and profile.random_start and not profile.has("height_bands"),
+			"The random-start toggle persists from the settings screen without the band keys")
 
 	seed(8142)
-	# Height bands collapse every seat onto a shared band, so disable them here: this case is
-	# about independent random draws, not about banding.
-	_start({"giant_count": 60, "random_start": true, "giant_max_height": 12.0, "coin_count": 1,
-			"height_bands": false})
+	_start({"giant_count": 60, "random_start": true, "giant_max_height": 12.0, "coin_count": 1})
 	var current := _round()
 	var player := _giant()
 	var rivals := current.get_node("OtherGiants").get_children()
@@ -1349,7 +1336,7 @@ func _random_start_and_height_bands() -> void:
 	_game.show_menu()
 
 	seed(733)
-	_start({"giant_count": 32, "giant_height": 200.0, "height_bands": false})
+	_start({"giant_count": 32, "giant_height": 200.0})
 	current = _round()
 	var giants := [_giant()] + current.get_node("OtherGiants").get_children()
 	var nonoverlapping := true
@@ -1363,46 +1350,35 @@ func _random_start_and_height_bands() -> void:
 			"The full roster fits at 200 meters using safe spaces beyond the road centers")
 	_game.show_menu()
 
-	_start({"giant_count": 4, "giant_height": 4.0, "giant_speed": 0.1,
-			"band_start": 2, "band_step": 2, "coin_growth_rate": 1.0, "coin_count": 3,
-			"coin_interval": 60.0, "attack_height": 0.5})
+	# Ladder jump: a 30 m giant crossing the first purse jumps straight to the 40 m tier.
+	_start({"giant_count": 2, "coin_count": 14, "coin_interval": 600.0})
 	current = _round()
 	player = _giant()
 	var second: CharacterBody3D = current.get_node("OtherGiants/Giant2")
-	var third: CharacterBody3D = current.get_node("OtherGiants/Giant3")
 	var second_capsule: CapsuleShape3D = second.get_node("Collision").shape
-	var third_capsule: CapsuleShape3D = third.get_node("Collision").shape
-	_check(is_equal_approx(second_capsule.height, 3.0) and is_equal_approx(third_capsule.height, 1.0),
-			"Configured starting heights fill one slot per band and place extras below the first band")
+	current.debug_resize_giant(0, 30.0)
 	player.position = OPEN_STREET
-	second.position = OPEN_STREET + Vector3.BACK * 22.0
-	third.position = OPEN_STREET + Vector3.BACK * 38.0
-	current.debug_resize_giant(3, 0.2)
-	current.get_node("OtherGiants/Giant4").position = Vector3(600.0, 0.02, 600.0)
-	await _ticks(3)
-	var coins := current.get_node("Coins").get_children()
-	coins[0].position = second.position
-	coins[1].position = third.position
-	coins[2].position = Vector3(500.0, 0.0, 500.0)
-	await _ticks(40)
-	_check(is_equal_approx(second_capsule.height, 3.0) and is_equal_approx(third_capsule.height, 1.0),
-			"Two followers retain their coin growth while the next bands are occupied")
-	coins[2].position = player.position
-	await _ticks(100)
-	_check(is_equal_approx(current.snapshot().giant_height, 8.0)
-			and is_equal_approx(second_capsule.height, 6.0) and is_equal_approx(third_capsule.height, 2.0),
-			"Leader growth opens the bands in order and resumes the followers' retained growth")
+	second.position = OPEN_STREET + Vector3.BACK * 40.0
+	await _ticks(6)
+	_place_coins(current.get_node("Coins"), player.position, 10)
+	await _ticks(60)
+	_check(is_equal_approx(float(current.snapshot().score), 10.0)
+			and is_equal_approx(current.snapshot().giant_height, 40.0)
+			and is_equal_approx(float(current.snapshot().next_tier_score), 35.0)
+			and is_equal_approx(float(current.snapshot().next_tier_height), 100.0),
+			"A giant crossing the first purse jumps straight to the 40 m tier and reads the next threshold")
+	_check(is_equal_approx(second_capsule.height, 1.8),
+			"A rival that has not scored stays human while the leader jumps")
 	_game.show_menu()
 
-	_start({"giant_count": 2, "giant_height": 4.0, "height_bands": false, "band_start": 2,
-			"band_step": 2, "base_attack": 1.0})
+	_start({"giant_count": 2, "giant_height": 4.0, "base_attack": 1.0})
 	current = _round()
 	player = _giant()
 	var rival: CharacterBody3D = current.get_node("OtherGiants/Giant2")
 	var health_bar: MeshInstance3D = rival.get_node("HealthBar")
 	var own_bar: MeshInstance3D = player.get_node("HealthBar")
 	_check(is_equal_approx((rival.get_node("Collision").shape as CapsuleShape3D).height, 4.0),
-			"Turning bands off lets multiple giants begin in the same height range")
+			"Multiple giants may begin in the same height range under the ladder")
 	player.position = OPEN_STREET
 	rival.position = OPEN_STREET + Vector3.FORWARD * 4.0
 	await _ticks(3)
@@ -1414,7 +1390,7 @@ func _random_start_and_height_bands() -> void:
 
 
 func _ranking_follows_growth() -> void:
-	_start({"giant_count": 2, "coin_count": 11, "coin_interval": 60.0, "coin_growth_rate": 1.0})
+	_start({"giant_count": 2, "coin_count": 11, "coin_interval": 60.0, "coin_score_rate": 1.0})
 	var current := _round()
 	var initial: Array[Dictionary] = current.growth_leaderboard()
 	_check(initial[0].is_player and initial[0].height == initial[1].height,

@@ -9,8 +9,10 @@ const CULL_MARGIN := 24.0
 const DRAW_DISTANCE := 300.0
 
 var spawn_points: PackedVector3Array
-var map_side := 0
+var map_side := 0.0
+var map_depth := 0.0
 var play_edge: float
+var play_edge_north: float
 var micro_ground := false
 var _render_chunks: Dictionary[Vector2i, Array] = {}
 var _active_chunks: Dictionary[Vector2i, bool] = {}
@@ -24,14 +26,19 @@ var building_batches: Node3D
 func _ready() -> void:
 	var surface: MeshInstance3D = $Ground/Surface
 	var land := surface.mesh as BoxMesh
-	if map_side == 0:
-		map_side = roundi(land.size.x)
-	if map_side != land.size.x:
-		_resize_land(surface, land)
+	# The authored scene is already the final 1,418 × 2,836 rectangle; the properties
+	# only mirror it for Rust and the tray math (no dynamic resizing anymore).
+	if map_side == 0.0:
+		map_side = land.size.x
+	if map_depth == 0.0:
+		map_depth = land.size.z
 	var east: CollisionShape3D = $Boundary/East
-	play_edge = east.position.x - (east.shape as BoxShape3D).size.z * 0.5
-	if map_side != land.size.x:
-		_fit_core()
+	# Wall thickness is the smallest in-plane axis regardless of each wall's orientation.
+	var east_thickness: float = minf((east.shape as BoxShape3D).size.x, (east.shape as BoxShape3D).size.z)
+	play_edge = east.position.x - east_thickness * 0.5
+	var north: CollisionShape3D = $Boundary/North
+	var north_thickness: float = minf((north.shape as BoxShape3D).size.x, (north.shape as BoxShape3D).size.z)
+	play_edge_north = north.position.z + north_thickness * 0.5
 	if micro_ground:
 		# Separate the terrain backing from the asphalt and lot faces at shallow angles.
 		# The walkable collider stays at zero so coin and character contact heights agree.
@@ -41,8 +48,12 @@ func _ready() -> void:
 	for floor_mesh: MeshInstance3D in [surface] + $Lots.get_children():
 		floor_mesh.material_override = CityNightLights.shadowed_surface_material(
 				floor_mesh.mesh.material, grain)
-	CityNightLights.set_giant_shadow_half_extent(map_side * 0.5)
-	spawn_points = DistrictExpansion.populate(self, micro_ground, map_side * 0.5)
+	CityNightLights.set_giant_shadow_half_extent(Vector2(map_side * 0.5, map_depth * 0.5))
+	# The rectangle grows toward -Z only: derive both mesh edges from the authored
+	# ground placement instead of assuming the map is centred on the origin.
+	var ground_z: float = $Ground.position.z
+	spawn_points = DistrictExpansion.populate(self, micro_ground, map_side * 0.5,
+			ground_z + map_depth * 0.5, ground_z - map_depth * 0.5)
 	# Buildings are drawn by three map-wide MultiMesh layers (near detail, far low-detail,
 	# ruins) and stay visible everywhere; only the loose props under `Scenery` still stream
 	# with the render chunks.
@@ -55,48 +66,6 @@ func _ready() -> void:
 		var chunk: Array = _render_chunks.get_or_add(key, [])
 		chunk.append(item)
 		item.hide()
-
-
-func _resize_land(surface: MeshInstance3D, land: BoxMesh) -> void:
-	var mesh := land.duplicate() as BoxMesh
-	mesh.size = Vector3(map_side, land.size.y, map_side)
-	surface.mesh = mesh
-
-	var ground: CollisionShape3D = $Ground/Collision
-	var ground_shape := ground.shape.duplicate() as BoxShape3D
-	ground_shape.size = mesh.size
-	ground.shape = ground_shape
-
-	var half_land := map_side * 0.5
-	# Preserve the regular coastline and thin the walls when the land is too narrow.
-	var coast_gap := clampf(half_land - 7.0, 0.0, 3.0)
-	var thickness := minf(2.0, half_land * 0.1)
-	var edge := half_land - coast_gap - thickness * 0.5
-	var wall_shape := $Boundary/East.shape.duplicate() as BoxShape3D
-	wall_shape.size = Vector3(2.0 * edge + thickness * 2.0, wall_shape.size.y, thickness)
-	for wall: CollisionShape3D in $Boundary.get_children():
-		var outward := Vector3(wall.position.x, 0.0, wall.position.z).normalized()
-		wall.position = outward * edge + Vector3.UP * wall.position.y
-		wall.shape = wall_shape
-
-
-func _fit_core() -> void:
-	var limit := Vector2.ONE * (play_edge - 0.5)
-	for target: Node3D in $Targets.get_children():
-		var half: Vector3 = target.footprint * 0.5
-		var footprint := Vector2(
-				absf(target.basis.x.x) * half.x + absf(target.basis.z.x) * half.z,
-				absf(target.basis.x.z) * half.x + absf(target.basis.z.z) * half.z)
-		var center := Vector2(target.position.x, target.position.z)
-		var fits := absf(center.x) + footprint.x <= limit.x and absf(center.y) + footprint.y <= limit.y
-		var can_move: bool = target.historic_style == &"marineworks" \
-				and footprint.x * 2.0 + 3.5 <= limit.x and footprint.y * 2.0 + 3.5 <= limit.y
-		if not fits and can_move:
-			var fitted := center.clamp(footprint - limit, limit - footprint)
-			target.position = Vector3(fitted.x, target.position.y, fitted.y)
-		elif not fits:
-			$Targets.remove_child(target)
-			target.queue_free()
 
 	var land_edge := Vector2.ONE * map_side * 0.5
 	for lot: Node3D in $Lots.get_children():

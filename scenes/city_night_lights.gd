@@ -19,7 +19,7 @@ const MASK_SIZE := 128
 ## seated ultra-giant Yumeka leaning over the desktop sandbox (+Z side). Darkens
 ## ALBEDO only so night window/streetlamp EMISSION stays 100% crisp.
 const _GIANT_SHADOW_UNIFORMS := """
-uniform vec4 giant_shadow_params = vec4(0.0, 0.0, 709.0, 0.0);
+uniform vec4 giant_shadow_params = vec4(0.0, 0.0, 709.0, 1418.0);
 uniform vec3 giant_shadow_tint : source_color = vec3(0.41, 0.51, 0.68);
 """
 
@@ -28,8 +28,10 @@ vec3 apply_giant_shadow(vec3 albedo, vec3 world_pos, vec4 params, vec3 tint) {
 	if (params.x <= 0.001) {
 		return albedo;
 	}
-	float inv_half = 1.0 / max(params.z, 1.0);
-	vec2 u = world_pos.xz * inv_half;
+	// Per-axis normalization: params.z = X half extent, params.w = Z half extent, so the
+	// +Z anchor heights below keep meaning "just outside the southern edge" on the
+	// 1,418 x 2,836 rectangle.
+	vec2 u = world_pos.xz / max(vec2(params.z, params.w), vec2(1.0));
 	float pulse = params.y;
 	// Broad torso/shoulders canopy over the southern waterfront (+Z)
 	vec2 d_torso = (u - vec2(0.0, 1.04 + pulse * 0.025)) / vec2(0.98, 0.72);
@@ -52,7 +54,7 @@ vec3 apply_giant_shadow(vec3 albedo, vec3 world_pos, vec4 params, vec3 tint) {
 static var _night_glow := 0.0
 static var _giant_shadow_strength := 0.0
 static var _giant_shadow_pulse := 0.0
-static var _giant_shadow_half_extent := 709.0
+static var _giant_shadow_half_extent := Vector2(709.0, 1418.0)
 static var _giant_shadow_tint := Color(0.41, 0.51, 0.68)
 
 static var _near_shader: Shader
@@ -95,8 +97,8 @@ static func set_giant_shadow_pulse(breath_lift: float) -> void:
 	_push_giant_shadow_uniforms()
 
 
-static func set_giant_shadow_half_extent(half_extent: float) -> void:
-	_giant_shadow_half_extent = maxf(half_extent, 1.0)
+static func set_giant_shadow_half_extent(half_extent: Vector2) -> void:
+	_giant_shadow_half_extent = Vector2(maxf(half_extent.x, 1.0), maxf(half_extent.y, 1.0))
 	_push_giant_shadow_uniforms()
 
 
@@ -109,7 +111,8 @@ static func get_giant_shadow_pulse() -> float:
 
 
 static func _giant_shadow_vec() -> Vector4:
-	return Vector4(_giant_shadow_strength, _giant_shadow_pulse, _giant_shadow_half_extent, 0.0)
+	return Vector4(_giant_shadow_strength, _giant_shadow_pulse,
+			_giant_shadow_half_extent.x, _giant_shadow_half_extent.y)
 
 
 static func _apply_shadow_params(mat: ShaderMaterial) -> void:
