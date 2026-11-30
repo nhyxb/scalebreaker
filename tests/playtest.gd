@@ -743,7 +743,9 @@ func _ai_demolition() -> void:
 		if distance_to_wall < distance:
 			nearest = target
 			distance = distance_to_wall
-	for frame in 720:
+	# The open old-town plaza leaves the nearest facade a few steps out of the AI's
+	# approach range, so the giant wanders to the first dense block before smashing it.
+	for frame in 900:
 		_park_civilians(current)
 		if current.snapshot().destroyed > 0:
 			break
@@ -1701,12 +1703,29 @@ func _expanded_harbor() -> void:
 	for t in targets.get_children():
 		if t.kind == "building":
 			total_buildings += 1
-			var tag: String = t.procedural_style if t.procedural_style != "" else "breakwater_glb"
+			var tag: String = t.procedural_style if t.procedural_style != "" else "historic_core"
 			styles[tag] = styles.get(tag, 0) + 1
-	_check(total_buildings >= 1000 and current.snapshot().total_buildings == total_buildings,
-			"expanded harbor populates over 1000 destructible buildings and reports the live total")
+	_check(total_buildings >= 2200 and total_buildings <= 2500
+			and current.snapshot().total_buildings == total_buildings,
+			"the organic city packs 2,200-2,500 destructible buildings and reports the live total")
 	_check(styles.size() >= 5 and district.has_node("Scenery") and district.get_node("Scenery").get_child_count() > 20,
-			"expanded harbor mixes multiple building styles, landmarks, parks, cranes and ships")
+			"the city mixes residential, campus, mixed, CBD and civic styles with park scenery")
+	# No port hardware may survive the de-harbor pass.
+	for banned: String in ["HarborLighthouse", "HarborRadarTower"]:
+		_check(targets.get_node_or_null(NodePath(banned)) == null,
+				"the harbor landmark %s is gone" % banned)
+	var surface_names := []
+	for child in district.get_node("Batches").get_children():
+		if String(child.name).begins_with("Surface_"):
+			surface_names.append(String(child.name))
+	var painted := true
+	for key in ["Surface_water", "Surface_asphalt", "Surface_bridge", "Surface_cbd",
+			"Surface_grass", "Surface_urban"]:
+		painted = painted and key in surface_names
+	_check(painted, "river, roads, bridges, CBD and lawns are merged into a few map-wide surface meshes")
+	_check(not district.has_node("Targets/Containers_01")
+			and not district.has_node("Targets/BasinContainers_01"),
+			"no container yards or harbor basins are generated")
 	var cheap := true
 	for name in [&"DockPress3", &"Tidewater3", &"MarineWorks3"]:
 		var model := targets.get_node("%s/IntactModel" % name) as Node3D
@@ -1740,38 +1759,41 @@ func _expanded_harbor() -> void:
 		_check(far_target.has_node("RuinBody") and not far_target.has_node("CollapseModel")
 				and not far_target.has_node("CollapseDust"),
 				"far batched demolition updates collision without building a collapse model")
-	var radar := targets.get_node("HarborRadarTower") as Node3D
-	radar.strike(true)
-	_check(radar.has_node("RuinBody"), "a landmark demolition still settles into rubble collision")
+	var convention := targets.get_node("ConventionCenter") as Node3D
+	convention.strike(true)
+	_check(convention.has_node("RuinBody"),
+			"a civic landmark demolition still settles into rubble collision")
 
-	# Traverse far beyond the original +/-48m limits and destroy the coastal lighthouse landmark.
-	var lighthouse := targets.get_node("HarborLighthouse") as Node3D
-	var lh_blocker: StaticBody3D = lighthouse.get_node("BlockingBody")
-	_check(lighthouse.visible and lh_blocker.collision_layer == BUILDING_LAYER,
-			"far buildings stay visible while their collision stays active")
-	giant.position = lighthouse.position + Vector3(0.0, 0.03, lighthouse.footprint.z * 0.5 + 7.05)
+	# Walk to the circular stadium in the south-west green belt and demolish it.
+	var stadium := targets.get_node("CircularStadium") as Node3D
+	var stadium_blocker: StaticBody3D = stadium.get_node("BlockingBody")
+	_check(stadium.visible and stadium_blocker.collision_layer == BUILDING_LAYER,
+			"far landmarks stay visible while their collision stays active")
+	giant.position = stadium.position + Vector3(0.0, 0.03, stadium.footprint.z * 0.5 + 7.05)
 	giant.rotation = Vector3.ZERO
 	var orbit: Node3D = current.get_node("Orbit")
 	_mouse(Vector2(-angle_difference(orbit.rotation.y, 0.0) / 0.0028, 0.0))
 	await _ticks(16)
-	_check(giant.position.x > 690.0 and giant.position.z < -680.0 and lighthouse.visible,
-			"new outer districts are walkable and become visible when approached")
-	await FootfallFixture.sit_building(current, lighthouse, 0.0)
-	await FootfallFixture.sit_building(current, lighthouse, 0.0, -1.0, false)
-	_check(lh_blocker.collision_layer == 0 and lighthouse.has_node("CollapseModel") and lighthouse.has_node("RuinBody")
-			and current.snapshot().destroyed == 1,
-			"outer procedural landmark collapses and counts toward demolition")
+	_check(giant.position.x < -260.0 and giant.position.z > -340.0 and stadium.visible,
+			"the south-west stadium apron is walkable and the landmark stays visible when approached")
+	await FootfallFixture.sit_building(current, stadium, 0.0)
+	await FootfallFixture.sit_building(current, stadium, 0.0, -1.0, false)
+	_check(stadium_blocker.collision_layer == 0 and stadium.has_node("CollapseModel")
+			and stadium.has_node("RuinBody") and current.snapshot().destroyed == 1,
+			"the circular stadium collapses and counts toward demolition")
 	await _ticks(175)
-	_check(lighthouse.has_node("RuinModel") and lighthouse.has_node("RuinBody") and not lighthouse.has_node("CollapseModel"),
-			"procedural landmark settles into walkable rubble with static collision")
-	giant.position = radar.position + Vector3(0.0, 0.03, 16.0)
+	_check(stadium.has_node("RuinModel") and stadium.has_node("RuinBody")
+			and not stadium.has_node("CollapseModel"),
+			"the stadium settles into walkable rubble with static collision")
+	giant.position = convention.position + Vector3(0.0, 0.03, 16.0)
 	await _ticks(16)
-	_check(radar.visible and radar.has_node("RuinModel"),
-			"approaching an offscreen demolition reveals its final ruin")
+	_check(convention.visible and convention.has_node("RuinModel"),
+			"approaching an offscreen civic landmark reveals its final ruin")
 	_game.restart()
 	await _ticks(4)
-	_check(_round().has_node("District/Targets/HarborLighthouse/IntactModel") and _round().snapshot().destroyed == 0,
-			"restart restores outer expanded landmarks as well as the core district")
+	_check(_round().has_node("District/Targets/CircularStadium/IntactModel")
+			and _round().snapshot().destroyed == 0,
+			"restart restores the civic landmarks as well as the core district")
 	_game.show_menu()
 
 
@@ -1911,12 +1933,12 @@ func _palm_sandbox_layout() -> void:
 			and is_equal_approx(anchor.position.z, 0.30)
 			and is_equal_approx(tray.position.y, desk.end.y)
 			and tray.end.z < desk.end.z
-			and tray.end.z > 0.345 and tray.end.z < 0.36
+			and absf(tray.end.z - 0.3528) < 0.002
 			and tray.size.z * bedroom.scale.x > 2700.0
 			and is_equal_approx((bedroom.get("_sandbox_shadow") as Node3D).position.z,
 					tray.get_center().z)
 			and Vector3.ONE.is_equal_approx(bedroom.get_desk_lamp_light().global_basis.get_scale()),
-			"palm tray pins its south edge at the old square tray position, grows the extra depth toward -Z and centres its contact shadow")
+			"palm tray pins its frame south edge at the old square tray (0.3528 m), grows the extra depth toward -Z and centres its contact shadow on the rectangle")
 
 	var giant := _actor(0)
 	var camera := root.get_camera_3d()

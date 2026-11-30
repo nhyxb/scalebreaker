@@ -24,13 +24,13 @@
 ## 待实施计划（2026-11-28）
 
 - [PLAN.md 的「大体型步态与模式平衡」](PLAN.md) 一~四节已实施并通过全部回归，见 CHANGELOG 顶部条目。剩余是首轮试调数值的实机手感与安卓真机复测（遵守隔离显示规则，不要用 llvmpipe 跑帧率）。
-- 巴掌尺度沙盘已用于三种模式，外围扩建已于 2026-11-30 完成：地图固定为 1,418 × 2,836 米（桌面 10 × 20 厘米），只向 -Z 扩建，南缘 +705 的世界 Z 与原方形托盘一致，接触影对齐矩形中心。`PALM_TRAY_OFFSET` 为 0.30，`map_side` 设置已删除。全图 2,227 栋可破坏建筑。见 [PLAN.md 的「巴掌尺度的巨人沙盒」](PLAN.md#巴掌尺度的巨人沙盒2026-11-28)。
+- 巴掌尺度沙盘已用于三种模式，v3 有机都市已于 2026-11-30 第二轮实施：地图固定为 1,418 × 2,836 米（桌面 10 × 20 厘米），只向 -Z 扩建，木框南外缘钉在原方形托盘的 **+0.3528 m**；`PALM_TRAY_OFFSET` 已删除，改用 `PALM_SQUARE_SOUTH_Z = 0.35` 由 `configure_tray(pinned_south)` 反推原点，接触影中心对齐矩形中心（+0.25 m）。`map_side` 设置已删除。全图 **2,425 栋**可破坏建筑。见 [PLAN.md 的「v3 有机都市蓝图」](PLAN.md#v3-有机都市蓝图2026-11-30-实施)。
 - `Mode::uses_palm_tabletop()` 统一决定房间布局与全身镜头约 86° 的仰角范围。超出安全弹簧臂角度的部分加到镜头本身，成长模式的角度震动加在基础镜头俯仰之上。室内灯光随房间比例校准，木框底部深度与沙盘锚点共用 `DistrictExpansion.sandbox_frame_depth()`。回归入口为 `tests/playtest.gd::_palm_sandbox_layout()` 与 `tests/growth_playtest.gd::_palm_tabletop_through_transformation()`。
 - 超巨人点戳的食指指腹偏移在绑定时换算到骨架本地。手腕瞄准与指尖接触测量共用这一个偏移，切换房间比例后指尖仍落在预警位置。
 
 ## 项目名称（2026-11-26 确认）
 
-- 项目已更名为 **Scalebreaker**（中文名待定）。改名范围：`project.godot` 的 `config/name`（窗口标题同源）、主菜单大标题与首页入口、港区分页标题、`export_presets.cfg` 的 Android `package/name`；**README.md 与 CHANGELOG.md 头部也已改为 Scalebreaker 门面**（README 开头注明原名《港区警报》，2026-11-26 公开 GitHub 仓库时更新）。PLAN.md 仍是历史设计文档、保留旧名不改；CHANGELOG 历史条目里的旧名属历史记录，不改。
+- 项目已更名为 **Scalebreaker**（中文名待定）。改名范围：`project.godot` 的 `config/name`（窗口标题同源）、主菜单大标题与首页入口、都市模式分页标题（原「港区模式」，节点 ID `HarborEntry` 不改）、`export_presets.cfg` 的 Android `package/name`；**README.md 与 CHANGELOG.md 头部也已改为 Scalebreaker 门面**（README 开头注明原名《港区警报》，2026-11-26 公开 GitHub 仓库时更新）。PLAN.md 仍是历史设计文档、保留旧名不改；CHANGELOG 历史条目里的旧名属历史记录，不改。
 - **内部一律不改**：包名 `org.gba.harboralert`（改了旧包无法覆盖升级）、`assets/harbor-alert-icon.png` 等路径、Rust crate `harbor`、GDScript `class_name`、`user://` 存档路径与键、技能 `harbor-alert-workflow`、`native/harbor.gdextension`、`scripts/build_android.sh`。
 - 主菜单大标题用 `interface.gd::_set_menu_title()` 自适应字号（目标 428 px、≥44 px）：拉丁文名比中文页名宽，不缩放会把 442 px 菜单列撑宽。
 
@@ -97,9 +97,17 @@
 - 到达当前上限（`self.max_height`，或阶梯跃迁期间的 `actor.growth_limit`）的 AI 巨人由 `ai_attacks_scenery()` 返回 `false`，不再主动选楼或踩楼，没有攻击目标时直接走 `wander_goal()` 闲逛（撞墙且当前目标仍指向墙面 `dot > 0.35` 时重选漫游点）。高度分档已随分数阶梯删除。
 - `wander_goal()` 在非贴墙状态下优先选择当前朝向前方 `±68°` 扇区内的漫游点，减少无故 180° 突然掉头；贴墙或前方受阻时回退全方向搜索。
 
-## 港区地图尺寸（2026-11-30 起固定）
-- 地图固定为 **1,418 米（X）× 2,836 米（Z）**，`map_side` 设置已删除，旧存档残留键静默忽略。`rules.rs` 的 `MAP_WIDTH` / `MAP_DEPTH` 是唯一来源；`district.tscn` 地面中心 z=-709，南墙 +705、北墙 -2,123。Rust 用 `world_limit = District.play_edge`（704，X 半宽）与 `world_edge_north = play_edge_north`（-2,122）分轴 clamp 出生点、金币、寻路、旁观镜头与相机 far（长边驱动）。
-- **路网只走片区边界**：南段 4 块（144 米）一片区、中北段 8 块（288 米）一片区（`TRACT_ANCHOR=2`、`SOUTH_TRACT=4`、`NORTH_TRACT=8`）；片区内部没有十字路口与格内路灯。中北段按整片区生成（公园/广场/堆场/工业园/疏朗住宅/草甸/港池），南段沿用原逐块分区。固定种子 20261122，2,227 栋建筑。
+## v3 有机都市布局（2026-11-30 第二轮实施，长期生效）
+- **地图尺寸不变**：1,418 m（X）× 2,836 m（Z），`map_side` 设置已删除；`rules.rs` 的 `MAP_WIDTH` / `MAP_DEPTH` 是唯一来源，`district.tscn` 地面中心 z=-709、南墙 +705、北墙 -2,123，Rust 用 `play_edge`（704）与 `play_edge_north`（-2,122）分轴 clamp。
+- **生成器按附图 v3 蓝图驱动**（`scenes/district_expansion.gd`）。SVG (110..370, 46..566) 经 `bp()` 映射到地块；分区多边形、河道采样、干道曲线、地标与 CBD 位置都从蓝图换算。**不要重新引入 36 m 全图棋盘格、港池/龙门吊/货船/集装箱/集装箱堆场/船坞/灯塔/雷达塔**；这些实现已整体删除。
+- **固定骨架常量**：主河半宽 62、北支 40、绿带 +82、石岸 +5；两条弯曲干道半宽 15；CBD 中心 (121, -36.5)、半幅 (398, 431)、XZ 旋转 -24°（节点 yaw +24°）、街区 96 / 街道 16、每块 2×2 塔；体育馆 (-414.5, -392.7) 外径约 121，会展中心 (474, -1227)。核心 2×2 老城口袋（`CORE_POCKET` ±48）保留，任何新街区/地块都不得放进去。
+- **建筑数量 2,425 栋**（住宅 916、商住 716、园区 541、CBD 238、历史核心 12、双地标 2），预算 2,200–2,500；改布局后用 `scripts/district_stats.gd`（headless）复核栋数、总面数与生成耗时。固定种子 20261130。
+- **地表/河道/道路/桥面走 surface groups**：`_paint_ground` / `_paint_water` / `_build_arterials` / `_build_streets` 把三角面按材质并进 `District/Batches/Surface_*`（13 个网格）。新增地块底色或道路请继续并入这套 groups，不要逐块加 `MeshInstance3D`；`Scenery` 只放会被 108 m 分块裁剪的小件。
+- **远处建筑代理是平顶盒**（`district_batches.gd::_box_proxy()` 无坡屋顶），从桌面相机直下看不再出现两坡互压暗、楼群里“看不见楼”的问题；近景仍用 Kenney kit 细节层。
+- **双地标节点名固定** `CircularStadium` / `ConventionCenter`，测试、重启与坍塌回归都按这两个名字取；旧的 `HarborLighthouse` / `HarborRadarTower` 已不存在。
+- **AI 拆迁用例的窗口是 900 帧**：老城口袋是开放广场，AI 从 (0, 32) 失去目标后要走到第一片密集 CBD 街廓才会拆楼（实测约 748 帧）。别把窗口缩回 720。
+- **托盘南缘是钉死的**：`PALM_SQUARE_SOUTH_Z = 0.35`，`skybox_bedroom.configure_tray()` 接收 `pinned_south` 并以它反推锚点（掌上 0.30、菜单 0），矩形框南外缘 +0.3528 m，接触影中心 +0.25 m。不要再引入“向 Yumeka 再推 offset”的常量或书桌夹紧逻辑。
+- **可见文案已去港口化**：主菜单/返回键/总览改为「都市模式」「返回都市菜单」「都市总览」，沙盒描述改为斜向 CBD、滨河绿带与城市地标；节点 ID（`HarborEntry`、`MenuPage.HARBOR`、`_harbor_ribbon`）与包名/路径等内部名一律不改。
 
 ## 速度与忽略倍率（2026-11-24 确认）
 - `GameSettings.human_speed` 默认 1.0，乘在行人、成长人类阶段的 `HUMAN_WALK × 身高/HUMAN_HEIGHT` 与成长模式人类观察者的 `HUMAN_WALK` 上。`HUMAN_WALK` 是基础常量，`HUMAN_SPRINT` 现在只用于 `footfall_lead_cap` 的 AI 预判上限；`giant_visual.gd` 通过 `human_pace` 让人类走路动画跟随该倍率。

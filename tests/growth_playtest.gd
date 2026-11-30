@@ -134,9 +134,9 @@ func _defaults_and_coins() -> void:
 	_check(match_round.get_node("Civilians").get_child_count() == 0,
 			"Growth mode no longer spawns pedestrian NPCs")
 	var district: Node3D = match_round.get_node("District")
-	var roads: Node3D = district.get_node("Roads")
-	var road_batch: MultiMeshInstance3D = roads.get_child(0)
-	_check(roads.scale == Vector3.ONE and road_batch.multimesh.mesh.get_aabb().end.y < 0.002
+	var surfaces: Node3D = district.get_node("Batches")
+	var asphalt: MeshInstance3D = surfaces.get_node("Surface_asphalt")
+	_check(surfaces.scale == Vector3.ONE and asphalt.mesh.get_aabb().end.y < 0.02
 			and district.get_node("Ground/Surface").position.y < -0.01
 			and is_zero_approx(district.get_node("Ground/Collision").position.y),
 			"The lowered pavement geometry leaves depth separation without moving the floor collision")
@@ -373,7 +373,7 @@ func _split_growth_rates() -> void:
 	_start({"giant_height": 40.0, "coin_score_rate": 1.0, "building_score_rate": 0.25})
 	match_round = _round()
 	giant = _giant()
-	building = match_round.get_node("District/Targets/HarborLighthouse")
+	building = match_round.get_node("District/Targets/CircularStadium")
 	await FootfallFixture.strike_building(match_round, building, 0.0)
 	await _ticks(55)
 	_check(match_round.snapshot().giant_destroyed == 1
@@ -2390,12 +2390,12 @@ func _building_refresh() -> void:
 	round = _round()
 	giant = _giant()
 	historic = round.get_node("District/Targets/DockPress1")
-	var radar: Node3D = round.get_node("District/Targets/HarborRadarTower")
+	var radar: Node3D = round.get_node("District/Targets/ConventionCenter")
 	var radar_visual: Node3D = radar.get_node("IntactModel")
 	var radar_transform := radar_visual.transform
 	await FootfallFixture.strike_building(round, historic)
 	_check(historic.has_node("RuinBody"), "A footfall schedules the historic building to refresh")
-	# The radar sits against the north boundary, so approach from the harbor side.
+	# The convention centre sits on its white river-bend apron; approach from the forecourt.
 	await FootfallFixture.strike_building(round, radar, 0.0)
 	giant.position = radar.position + Vector3.UP * 0.01
 	_check(radar.has_node("RuinBody"), "A heavy footfall also schedules a landmark to refresh")

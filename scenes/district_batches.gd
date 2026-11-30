@@ -313,16 +313,15 @@ func _normalized_proxy(spec: String) -> ArrayMesh:
 
 
 func _box_proxy() -> ArrayMesh:
-	var size := Vector3(1.0, 1.0, 1.0)
+	# A flat-topped box, not a gabled prism: seen straight down from the tabletop camera
+	# the two roof slopes used to shade one another and the massing vanished into the
+	# block pads. A flat cap keeps every far building readable from the aerial view and
+	# costs four fewer triangles per instance.
 	var material: Material = CityNightLights.far_box_material()
 	var body := BoxMesh.new()
 	body.material = material
-	body.size = Vector3(size.x, size.y * 0.86, size.z)
-	var parts: Array = [[body, Transform3D(Basis.IDENTITY, Vector3(0.0, size.y * 0.43, 0.0))]]
-	var roof := PrismMesh.new()
-	roof.material = material
-	roof.size = Vector3(size.x * 1.04, size.y * 0.14, size.z * 1.04)
-	parts.append([roof, Transform3D(Basis.IDENTITY, Vector3(0.0, size.y * 0.93, 0.0))])
+	body.size = Vector3.ONE
+	var parts: Array = [[body, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.5, 0.0))]]
 	return merge_parts(parts, Transform3D(), true)
 
 

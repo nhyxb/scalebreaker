@@ -375,16 +375,15 @@ void fragment() {
 
 
 func configure_tray(room_scale: float, side_width: float, side_depth: float,
-		center_z: float, base_depth: float, offset: float) -> void:
+		center_z: float, base_depth: float, pinned_south: float) -> void:
 	# The tray mirrors the rectangular harbour footprint (10 x 20 cm on the palm desk).
-	# `center_z` is the rectangle centre in harbour metres relative to the anchor; the
-	# contact shadow centres on the real footprint instead of the anchor.
+	# `pinned_south` is the fixed desk Z of the land south edge: the rectangle is derived
+	# backwards from it, so the extra depth always grows toward -Z and the south edge can
+	# never drift toward the seated giant. `center_z` is the rectangle centre in harbour
+	# metres relative to the anchor; the contact shadow centres on it.
 	var shadow_side := Vector2(side_width / room_scale + 0.036, side_depth / room_scale + 0.036)
-	var half_depth := shadow_side.y * 0.5
-	var tray_center := offset + center_z / room_scale
-	# Keep the whole footprint on the desk: the +Z (south) edge is the binding one.
-	tray_center = minf(tray_center, _desk_half_depth - half_depth - 0.002)
-	var anchor_z := tray_center - center_z / room_scale
+	var anchor_z := pinned_south - side_width * 0.5 / room_scale
+	var tray_center := anchor_z + center_z / room_scale
 	sandbox_anchor.position = Vector3(0.0, DESK_TOP + base_depth / room_scale, anchor_z)
 	_sandbox_shadow.position.z = tray_center
 	(_sandbox_shadow.mesh as PlaneMesh).size = shadow_side

@@ -2,10 +2,6 @@
 
 [ext_resource type="Script" path="res://scenes/district.gd" id="District"]
 [ext_resource type="Script" path="res://scenes/damageable.gd" id="Damageable"]
-[ext_resource type="PackedScene" path="res://assets/district/roads/RoadStraight.glb" id="RoadStraight"]
-[ext_resource type="PackedScene" path="res://assets/district/roads/RoadCross.glb" id="RoadCross"]
-[ext_resource type="PackedScene" path="res://assets/district/roads/RoadTee.glb" id="RoadTee"]
-[ext_resource type="PackedScene" path="res://assets/district/roads/RoadBend90.glb" id="RoadBend90"]
 [ext_resource type="HeightMapShape3D" path="res://assets/district/ruin_collision/DockPress.tres" id="DockPressFloor"]
 [ext_resource type="HeightMapShape3D" path="res://assets/district/ruin_collision/Tidewater.tres" id="TidewaterFloor"]
 [ext_resource type="HeightMapShape3D" path="res://assets/district/ruin_collision/MarineWorks.tres" id="MarineWorksFloor"]
@@ -14,7 +10,7 @@
 [ext_resource type="PackedScene" path="res://assets/kenney/industrial/building-s.glb" id="KenneyMarineWorks"]
 
 [sub_resource type="StandardMaterial3D" id="GroundMaterial"]
-albedo_color = Color(0.28, 0.33, 0.32, 1)
+albedo_color = Color(0.70, 0.73, 0.69, 1)
 roughness = 0.97
 
 [sub_resource type="BoxMesh" id="GroundMesh"]
@@ -28,7 +24,7 @@ subdivide_depth = 32
 size = Vector3(1418, 0.4, 2836)
 
 [sub_resource type="StandardMaterial3D" id="LotMaterial"]
-albedo_color = Color(0.42, 0.39, 0.32, 1)
+albedo_color = Color(0.80, 0.79, 0.74, 1)
 roughness = 0.94
 
 [sub_resource type="BoxMesh" id="LotMesh"]
@@ -98,138 +94,6 @@ position = Vector3(18, -0.06, 18)
 mesh = SubResource("LotMesh")
 
 [node name="Roads" type="Node3D" parent="."]
-
-[node name="Tile00" parent="Roads" instance=ExtResource("RoadBend90")]
-position = Vector3(-36, 0.017, -36)
-rotation = Vector3(0, 4.712388, 0)
-
-[node name="Tile01" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(-36, 0.017, -24)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile02" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(-36, 0.017, -12)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile03" parent="Roads" instance=ExtResource("RoadTee")]
-position = Vector3(-36, 0.017, 0)
-rotation = Vector3(0, 4.712388, 0)
-
-[node name="Tile04" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(-36, 0.017, 12)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile05" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(-36, 0.017, 24)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile06" parent="Roads" instance=ExtResource("RoadBend90")]
-position = Vector3(-36, 0.017, 36)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile10" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(-24, 0.017, -36)
-rotation = Vector3(0, 1.570796, 0)
-
-[node name="Tile13" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(-24, 0.017, 0)
-rotation = Vector3(0, 1.570796, 0)
-
-[node name="Tile16" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(-24, 0.017, 36)
-rotation = Vector3(0, 1.570796, 0)
-
-[node name="Tile20" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(-12, 0.017, -36)
-rotation = Vector3(0, 1.570796, 0)
-
-[node name="Tile23" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(-12, 0.017, 0)
-rotation = Vector3(0, 1.570796, 0)
-
-[node name="Tile26" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(-12, 0.017, 36)
-rotation = Vector3(0, 1.570796, 0)
-
-[node name="Tile30" parent="Roads" instance=ExtResource("RoadTee")]
-position = Vector3(0, 0.017, -36)
-rotation = Vector3(0, 3.141592, 0)
-
-[node name="Tile31" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(0, 0.017, -24)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile32" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(0, 0.017, -12)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile33" parent="Roads" instance=ExtResource("RoadCross")]
-position = Vector3(0, 0.017, 0)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile34" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(0, 0.017, 12)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile35" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(0, 0.017, 24)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile36" parent="Roads" instance=ExtResource("RoadTee")]
-position = Vector3(0, 0.017, 36)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile40" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(12, 0.017, -36)
-rotation = Vector3(0, 1.570796, 0)
-
-[node name="Tile43" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(12, 0.017, 0)
-rotation = Vector3(0, 1.570796, 0)
-
-[node name="Tile46" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(12, 0.017, 36)
-rotation = Vector3(0, 1.570796, 0)
-
-[node name="Tile50" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(24, 0.017, -36)
-rotation = Vector3(0, 1.570796, 0)
-
-[node name="Tile53" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(24, 0.017, 0)
-rotation = Vector3(0, 1.570796, 0)
-
-[node name="Tile56" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(24, 0.017, 36)
-rotation = Vector3(0, 1.570796, 0)
-
-[node name="Tile60" parent="Roads" instance=ExtResource("RoadBend90")]
-position = Vector3(36, 0.017, -36)
-rotation = Vector3(0, 3.141592, 0)
-
-[node name="Tile61" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(36, 0.017, -24)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile62" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(36, 0.017, -12)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile63" parent="Roads" instance=ExtResource("RoadTee")]
-position = Vector3(36, 0.017, 0)
-rotation = Vector3(0, 1.570796, 0)
-
-[node name="Tile64" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(36, 0.017, 12)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile65" parent="Roads" instance=ExtResource("RoadStraight")]
-position = Vector3(36, 0.017, 24)
-rotation = Vector3(0, 0.0, 0)
-
-[node name="Tile66" parent="Roads" instance=ExtResource("RoadBend90")]
-position = Vector3(36, 0.017, 36)
-rotation = Vector3(0, 1.570796, 0)
 
 [node name="Targets" type="Node3D" parent="."]
 

@@ -14,10 +14,11 @@ const DEFAULT_MAP_SIDE := 1418.0
 const DEFAULT_MAP_DEPTH := 2836.0
 const PALM_TRAY_WIDTH := 0.10
 const PALM_TRAY_DEPTH := 0.20
-# World Z of the harbour origin on the desk, unchanged from the original 10 cm square
-# tray. The extra 10 cm of depth extends entirely toward -Z, so the south edge stays at
-# the exact same desk position and never crowds the seated giant.
-const PALM_TRAY_OFFSET := 0.30
+# Desk Z of the original 10 cm square tray's *land south edge*: the square map origin sat
+# 0.30 m from the desk centre and its land reached 0.05 m further south, so the edge is
+# 0.35 m. That pinned edge is the only placement input for the rectangle; the extra 10 cm
+# of depth is derived toward -Z and nothing is pushed toward Yumeka.
+const PALM_SQUARE_SOUTH_Z := 0.35
 
 var bedroom: Node3D
 var ultra_giant_anchor: Node3D
@@ -48,11 +49,13 @@ func _ready() -> void:
 func configure_tabletop(palm_size: bool, map_side: float, map_depth: float = DEFAULT_MAP_DEPTH) -> float:
 	var room_scale := DEFAULT_MAP_SIDE / PALM_TRAY_WIDTH if palm_size else BEDROOM_SCALE
 	var base_depth := DistrictExpansion.sandbox_frame_depth(map_side * 0.5)
-	var tray_offset := PALM_TRAY_OFFSET if palm_size else 0.0
+	# The south edge is the fixed reference. On the palm desk it is the original square
+	# tray's edge; on the menu preview the square tray was centred on the desk.
+	var pinned_south := PALM_SQUARE_SOUTH_Z if palm_size else map_side * 0.5 / room_scale
 	# Rectangle centre in harbour metres relative to the anchor, used to centre the
 	# contact shadow on the actual 10 x 20 cm footprint.
 	var tray_center_z := map_side * 0.5 - map_depth * 0.5
-	bedroom.configure_tray(room_scale, map_side, map_depth, tray_center_z, base_depth, tray_offset)
+	bedroom.configure_tray(room_scale, map_side, map_depth, tray_center_z, base_depth, pinned_south)
 	bedroom.scale = Vector3.ONE * room_scale
 	bedroom.position = -_anchor.position * room_scale
 	var corner := Vector3(BedroomShell.ROOM.x * 0.5, BedroomShell.ROOM.y - BedroomShell.DESK_TOP,

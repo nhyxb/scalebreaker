@@ -436,7 +436,7 @@ func update_hud(state: Dictionary) -> void:
 	_last_player_destroyed = player_destroyed
 	_last_can_crush = can_crush_now
 	if destroyed >= total:
-		_count_status.text = "全港已夷平  ·  身高 %s" % scale_text
+		_count_status.text = "全城已夷平  ·  身高 %s" % scale_text
 		_count_status.add_theme_color_override("font_color", CRANE_AMBER)
 	elif can_crush_now:
 		_count_status.text = "如履平地 · 身高 %s" % scale_text
@@ -764,7 +764,7 @@ func _build_menu() -> void:
 	alert_row.add_theme_constant_override("separation", 10)
 	_harbor_ribbon.add_child(alert_row)
 	alert_row.add_child(_pill_tag("紧急警报", SIGNAL_RED, HOT_WHITE))
-	var sector := _label("临港工业区  ·  第四街区", 14, WARM_GRAY, _font_medium)
+	var sector := _label("滨河中央区  ·  第四街区", 14, WARM_GRAY, _font_medium)
 	sector.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	alert_row.add_child(sector)
 	_add_spacer(_harbor_ribbon, 0)
@@ -801,7 +801,7 @@ func _build_menu() -> void:
 	_front_choices = _column(12)
 	column.add_child(_front_choices)
 	_harbor_entry = _add_mode_entry(
-		_front_choices, &"HarborEntry", "", "港区模式", "巨人沙盒、成长模式、大乱斗",
+		_front_choices, &"HarborEntry", "", "都市模式", "巨人沙盒、成长模式、大乱斗",
 		SIGNAL_RED, _show_menu_page.bind(MenuPage.HARBOR)
 	)
 	_bedroom_entry = _add_mode_entry(
@@ -814,7 +814,7 @@ func _build_menu() -> void:
 	_harbor_choices.hide()
 	_primary_mode = _add_mode_entry(
 		_harbor_choices, &"SandboxMode", "01", "巨人沙盒",
-		"踩踏拆楼，在港区自由探索" if _touch_enabled else "踏平摩天港区、货运码头与石化油库，在废墟间自由漫游",
+		"踩踏拆楼，在都市自由探索" if _touch_enabled else "踏平斜向 CBD、滨河绿带与两座城市地标，在废墟间自由漫游",
 		CRANE_AMBER, func(): _game.call("start_sandbox")
 	)
 	_growth_entry = _add_mode_entry(
@@ -841,10 +841,10 @@ func _build_menu() -> void:
 		CRANE_AMBER, func(): _game.call("start_growth_spectator")
 	)
 	_add_mode_entry(
-		_growth_choices, &"GrowthHuman", "", "人类模式", "在港区街道上近距离观看",
+		_growth_choices, &"GrowthHuman", "", "人类模式", "在都市街道上近距离观看",
 		EVAC_GREEN, func(): _game.call("start_growth_human")
 	)
-	_add_menu_back(_growth_choices, &"GrowthBack", "返回港区菜单", MenuPage.HARBOR)
+	_add_menu_back(_growth_choices, &"GrowthBack", "返回都市菜单", MenuPage.HARBOR)
 
 	_bedroom_choices = _column(12)
 	column.add_child(_bedroom_choices)
@@ -1009,7 +1009,7 @@ func _build_camera_badge() -> Control:
 	_menu_cam_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(_menu_cam_dot)
 
-	var lbl := _label("港区总览", 13, Color(PAPER, 0.90), _font_medium)
+	var lbl := _label("都市总览", 13, Color(PAPER, 0.90), _font_medium)
 	row.add_child(lbl)
 	return box
 
@@ -1358,7 +1358,7 @@ func _build_modal() -> void:
 	content.add_child(_pause_settings_button)
 
 	_menu_button = TacticalButton.new()
-	_menu_button.setup_action("返回港区菜单", WARM_GRAY, _font_bold)
+	_menu_button.setup_action("返回都市菜单", WARM_GRAY, _font_bold)
 	_menu_button.mouse_entered.connect(_play_ui.bind(&"ui_hover"))
 	_menu_button.pressed.connect(func():
 		_play_ui(&"ui_back")
