@@ -313,11 +313,14 @@ static func _tract_start(value: int, pitch: int) -> int:
 static func _tract_zone(tx: int, tz: int) -> int:
 	var i := roundi(float(tx - TRACT_ANCHOR) / float(NORTH_TRACT))
 	if tz >= NORTH_SEGMENT_BZ:
-		# Middle belt: the basin tract, two open freight yards and wide parkland.
+		# Middle belt: the basin tract, two open freight yards, one large civic plaza
+		# and wide parkland.
 		if tz == BASIN_BZ.x:
 			return ZONE_BASIN
 		if i == -2 or i == 0:
 			return ZONE_CONTAINERS
+		if i == 1:
+			return ZONE_PLAZA
 		return ZONE_PARK
 	# North belt: light industry in the west, sparse housing centre/east, split by a
 	# tree-meadow strip so the belt never reads as another dense checkerboard.
