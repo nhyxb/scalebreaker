@@ -105,10 +105,14 @@ func _press_finger(id: int, at: Vector2) -> void:
 	elif _allow_giant and _view_rect().has_point(at):
 		if _view_id == -1:
 			_view_id = id
-	elif _allow_giant and (_hand_rect(0).has_point(at) or _hand_rect(1).has_point(at)):
+	elif _allow_giant and (_hand_rect(0).has_point(at) or _hand_rect(1).has_point(at)
+			or _hand_rect(2).has_point(at)):
 		if _hand_id == -1:
 			_hand_id = id
-			_hand_button = 0 if _hand_rect(0).has_point(at) else 1
+			for index in 3:
+				if _hand_rect(index).has_point(at):
+					_hand_button = index
+					break
 	elif at.x < size.x * 0.46:
 		if _move_id == -1 and at.y >= size.y * 0.44 and Rect2(Vector2.ZERO, size).has_point(at):
 			_move_id = id
@@ -145,8 +149,10 @@ func _release_finger(id: int, at: Vector2, canceled: bool) -> void:
 		if can_use_hands and not canceled and _hand_rect(_hand_button).has_point(at):
 			if _hand_button == 0:
 				round_node.tap_grab_crush()
-			else:
+			elif _hand_button == 1:
 				round_node.tap_punch()
+			else:
+				round_node.tap_kick()
 		_hand_id = -1
 		_hand_button = -1
 	elif id == _pause_id:
@@ -216,7 +222,7 @@ func _sit_rect() -> Rect2:
 
 
 func _hand_rect(index: int) -> Rect2:
-	return Rect2(size.x - 317.0 + 153.0 * index, size.y - 122.0, 140.0, 96.0)
+	return Rect2(size.x - 317.0 + 107.0 * index, size.y - 122.0, 100.0, 96.0)
 
 
 func _ranking_rect() -> Rect2:
@@ -236,8 +242,9 @@ func _draw() -> void:
 	if _allow_giant:
 		_draw_button(_view_rect(), "切换视角", PAPER, _view_id != -1)
 		_draw_button(_sit_rect(), "起身" if sitting else "坐压", AMBER, _sit_id != -1, sitting or sit_ready)
-		_draw_button(_hand_rect(0), "捡起捏碎", AMBER, _hand_button == 0, can_use_hands)
+		_draw_button(_hand_rect(0), "捏碎", AMBER, _hand_button == 0, can_use_hands)
 		_draw_button(_hand_rect(1), "挥拳", AMBER, _hand_button == 1, can_use_hands)
+		_draw_button(_hand_rect(2), "踢腿", AMBER, _hand_button == 2, can_use_hands)
 	if _allow_climb:
 		_draw_button(_action_rect(), "按住攀爬", accent, _action_id != -1)
 

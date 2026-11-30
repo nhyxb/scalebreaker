@@ -2429,11 +2429,11 @@ func _defeat_feed_history() -> void:
 	var ui := _game.get_node("Interface")
 	var feed := ui.find_child("GrowthDefeatFeed", true, false) as VBoxContainer
 	var messages: Array[Dictionary] = []
-	for method in ["bump", "step", "grab_crush", "punch"]:
+	for method in ["bump", "step", "grab_crush", "punch", "kick"]:
 		messages.append({"attacker": "林晓岚", "victim": "周雨桐", "method": method,
 				"player_attack": false, "player_defeated": false})
 	ui.announce_growth_defeats(messages)
-	var newest := ["林晓岚  挥拳击倒  周雨桐", "林晓岚  捏碎击倒  周雨桐", "林晓岚  落脚击倒  周雨桐"]
+	var newest := ["林晓岚  踢腿击倒  周雨桐", "林晓岚  挥拳击倒  周雨桐", "林晓岚  捏碎击倒  周雨桐"]
 	_check(_defeat_messages() == newest, "A burst of messages keeps the three newest in order")
 	_game.pause()
 	await _ticks(310)

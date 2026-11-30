@@ -23,6 +23,7 @@ const BRAWL_MODE := 2
 const DEFEAT_ACTIONS := {
 	"step": "落脚击倒",
 	"punch": "挥拳击倒",
+	"kick": "踢腿击倒",
 	"grab_crush": "捏碎击倒",
 	"bump": "撞击击倒",
 	"sit_crush": "坐压压扁",
@@ -519,7 +520,8 @@ func _set_hud_keys() -> void:
 	if _is_giant:
 		bindings.append(["V", "切换视角"])
 		bindings.append(["Q", "捡起捏碎"])
-		bindings.append(["E", "挥拳"])
+		bindings.append(["E", "挥拳/踢腿"])
+		bindings.append(["F", "踢腿"])
 		bindings.append(["X", "坐压 / 起身"])
 	elif not flying:
 		bindings.append(["SHIFT", "疾跑"])
@@ -3071,6 +3073,8 @@ class GiantActionStatus extends Control:
 				_status_lbl.text = "捡起捏碎"
 			"punch":
 				_status_lbl.text = "挥拳"
+			"kick":
+				_status_lbl.text = "踢腿"
 			"grabbed":
 				_status_lbl.text = "被抓住"
 			"sit_drop":
@@ -3102,7 +3106,7 @@ class GiantActionStatus extends Control:
 		draw_line(Vector2(0, 0.5), Vector2(w, 0.5), Color(1, 1, 1, 0.10), 1.0)
 		var bar_col := HOT_WHITE if _phase == "sit_rise" else CRANE_AMBER
 		draw_rect(Rect2(0, 0, 3.0, h), bar_col)
-		if _phase in ["punch", "grab_crush", "sit_drop", "sit_hold", "sit_rise"]:
+		if _phase in ["punch", "kick", "grab_crush", "sit_drop", "sit_hold", "sit_rise"]:
 			var fill := 1.0 - _progress if _phase == "sit_rise" else _progress
 			var bar_w := w - c - 6.0
 			draw_rect(Rect2(3.0, h - 5.5, bar_w, 3.5), Color("#242a31", 0.9))

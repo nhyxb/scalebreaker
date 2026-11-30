@@ -1221,6 +1221,8 @@ impl INode3D for HarborRound {
                 Some(HandMove::GrabCrush)
             } else if input.is_action_just_pressed("punch") {
                 Some(HandMove::Punch)
+            } else if input.is_action_just_pressed("kick") {
+                Some(HandMove::Kick)
             } else {
                 None
             }
@@ -1351,6 +1353,11 @@ impl HarborRound {
     #[func]
     fn tap_punch(&mut self) {
         self.touch_hand = Some(HandMove::Punch);
+    }
+
+    #[func]
+    fn tap_kick(&mut self) {
+        self.touch_hand = Some(HandMove::Kick);
     }
 
     #[func]
@@ -1554,7 +1561,7 @@ impl HarborRound {
                 actor.standing_pivot_active = false;
                 if Self::ready_for_hand_move(actor) {
                     actor.pending_hand = None;
-                    if self.start_player_hand_move(actor, kind) {
+                    if self.start_player_attack(actor, kind) {
                         actor.was_walking = false;
                         return;
                     }
@@ -2261,6 +2268,13 @@ impl HarborRound {
                 .hand_attack
                 .as_ref()
                 .map_or(0.0, |attack| attack.progress),
+        );
+        snapshot.set(
+            "hand_action_target",
+            giant
+                .hand_attack
+                .as_ref()
+                .map_or("", |attack| attack.target_key()),
         );
         snapshot.set("giant_grabbed", giant.grabbed);
         snapshot.set("giant_pinned", giant.pinned_by.is_some());

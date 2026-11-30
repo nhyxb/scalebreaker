@@ -270,7 +270,7 @@ func _test_hand_buttons() -> void:
 	var growth: Dictionary = _game.default_mode_settings(1)
 	growth.merge({"giant_count": 1, "giant_height": 23.4, "npc_initial": 0, "npc_respawn": false}, true)
 	_game.save_all_mode_settings(_game.get_mode_settings(0), growth, _game.get_mode_settings(2))
-	for index in 2:
+	for index in 3:
 		_game.start_growth()
 		var current := _round()
 		var giant: CharacterBody3D = current.get_node("Giant")
@@ -287,7 +287,8 @@ func _test_hand_buttons() -> void:
 		_check(current.snapshot().hand_action.is_empty(), "Canceling hand attack %d does not fire it" % index)
 		_tap(7, rect.get_center())
 		await _ticks(2)
-		_check(current.snapshot().hand_action == ("grab_crush" if index == 0 else "punch"),
+		var expected := "grab_crush" if index == 0 else ("punch" if index == 1 else "kick")
+		_check(current.snapshot().hand_action == expected,
 				"The dedicated touch button triggers hand attack %d" % index)
 
 

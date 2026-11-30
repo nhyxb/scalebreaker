@@ -3,12 +3,14 @@ use super::*;
 const GRASP_TIME: f32 = 0.30;
 const CRUSH_TIME: f32 = 0.745;
 const PUNCH_TIME: f32 = 0.455;
+const KICK_TIME: f32 = 0.42;
 const AI_GRAB_CHANCE_NEAR_LANDING: f64 = 0.10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum HandMove {
     GrabCrush,
     Punch,
+    Kick,
 }
 
 impl HandMove {
@@ -16,6 +18,7 @@ impl HandMove {
         match self {
             Self::GrabCrush => "grab_crush",
             Self::Punch => "punch",
+            Self::Kick => "kick",
         }
     }
 
@@ -23,12 +26,17 @@ impl HandMove {
         let (limit, height) = match self {
             Self::GrabCrush => (3.0 * target, attacker),
             Self::Punch => (2.0 * attacker.min(target), attacker.max(target)),
+            // The low kick only needs the target to stand tall enough for the shoe to
+            // connect: anything from ~4% of the attacker's height upward. It is the
+            // fallback for both over-sized rivals and targets too small to punch.
+            Self::Kick => (0.04 * attacker, target),
         };
         // Allow for rounding when the two heights are computed from their model scales.
         let tolerance = limit * 4.0 * f32::EPSILON;
         match self {
             Self::GrabCrush => height + tolerance >= limit,
             Self::Punch => height <= limit + tolerance,
+            Self::Kick => height + tolerance >= limit,
         }
     }
 
@@ -38,6 +46,7 @@ impl HandMove {
         let seconds = match self {
             Self::GrabCrush => 4.5,
             Self::Punch => 2.4,
+            Self::Kick => 0.9,
         };
         seconds * scale.sqrt().clamp(0.8, 3.0)
     }
@@ -46,6 +55,7 @@ impl HandMove {
         match self {
             Self::GrabCrush => GRASP_TIME,
             Self::Punch => PUNCH_TIME,
+            Self::Kick => KICK_TIME,
         }
     }
 
@@ -53,6 +63,7 @@ impl HandMove {
         match self {
             Self::GrabCrush => 0.29,
             Self::Punch => 0.48,
+            Self::Kick => 0.24,
         }
     }
 }
@@ -62,6 +73,8 @@ enum HandTarget {
     Giant(usize),
     Civilian(InstanceId),
     Scenery(usize),
+    /// Player free swing with nothing selected; the action plays but deals no damage.
+    Air,
 }
 
 struct TargetPose {
@@ -87,10 +100,10 @@ impl TargetPose {
             || {
                 self.at
                     - toward
-                        * if kind == HandMove::Punch {
-                            self.radius * 0.8
-                        } else {
-                            0.0
+                        * match kind {
+                            HandMove::Punch => self.radius * 0.8,
+                            HandMove::Kick => self.radius * 0.9,
+                            HandMove::GrabCrush => 0.0,
                         }
             },
             |footprint| closest_surface_point(footprint, origin),
@@ -105,6 +118,11 @@ impl TargetPose {
                         self.height * 0.22
                     };
                 (origin.y + attacker_height * 0.72).clamp(low, self.at.y + self.height * 0.93)
+            }
+            HandMove::Kick => {
+                // The shoe sweeps in around ankle height; keep the contact point inside
+                // both the target's vertical span and the kick's low envelope.
+                (origin.y + attacker_height * 0.11).min(self.at.y + self.height * 0.95)
             }
         };
         point
@@ -129,6 +147,17 @@ pub(super) struct HandAttack {
     pub progress: f32,
     duration: f32,
     held: Option<HeldTarget>,
+}
+
+impl HandAttack {
+    pub(super) fn target_key(&self) -> &'static str {
+        match self.target {
+            HandTarget::Giant(_) => "giant",
+            HandTarget::Civilian(_) => "civilian",
+            HandTarget::Scenery(_) => "scenery",
+            HandTarget::Air => "air",
+        }
+    }
 }
 
 impl HarborRound {
@@ -196,6 +225,55 @@ impl HarborRound {
         false
     }
 
+    /// Player attack entry point. Punch and kick are always available: a valid target
+    /// is preferred, a punch press falls back to the kick when no punchable target
+    /// exists, and with nothing in range the action still swings at the air.
+    /// Grab stays target-gated because it needs something to hold.
+    pub(super) fn start_player_attack(&self, actor: &mut Giant, kind: HandMove) -> bool {
+        if self.start_player_hand_move(actor, kind) {
+            return true;
+        }
+        if kind == HandMove::Punch && self.start_player_hand_move(actor, HandMove::Kick) {
+            return true;
+        }
+        if kind != HandMove::GrabCrush {
+            return self.begin_air_move(actor, kind);
+        }
+        false
+    }
+
+    fn begin_air_move(&self, actor: &mut Giant, kind: HandMove) -> bool {
+        if !self.can_demolish(actor) {
+            return false;
+        }
+        let height = actor.height(self.max_height);
+        let origin = actor.body.get_global_position();
+        let aim = Vector3::FORWARD.rotated(Vector3::UP, actor.body.get_rotation().y);
+        let contact_height = height * if kind == HandMove::Kick { 0.11 } else { 0.72 };
+        let point = origin + aim * (height * kind.reach() * 0.6) + Vector3::UP * contact_height;
+        actor.body.set_velocity(Vector3::ZERO);
+        actor.yaw_velocity = 0.0;
+        actor.hand_attack = Some(HandAttack {
+            kind,
+            target: HandTarget::Air,
+            point,
+            progress: 0.0,
+            duration: kind.duration(actor.scale),
+            held: None,
+        });
+        if let Some(mut audio) = self.audio() {
+            audio.call(
+                "play_hand_action",
+                &[
+                    StringName::from("whoosh").to_variant(),
+                    origin.to_variant(),
+                    height.to_variant(),
+                ],
+            );
+        }
+        true
+    }
+
     /// Starts a hand attack when planted and aligned, or gives the direction
     /// to face while settling the current step.
     pub(super) fn try_ai_hand_move(
@@ -226,7 +304,7 @@ impl HarborRound {
         let moves: &[HandMove] = if footfall_in_reach {
             &[HandMove::GrabCrush]
         } else {
-            &[HandMove::GrabCrush, HandMove::Punch]
+            &[HandMove::GrabCrush, HandMove::Punch, HandMove::Kick]
         };
         let origin = actor.body.get_global_position();
         let heading = horizontal(pose.at - origin).normalized_or_zero();
@@ -262,13 +340,14 @@ impl HarborRound {
         let height = actor.height(self.max_height);
         let origin = actor.body.get_global_position();
         let aim = Vector3::FORWARD.rotated(Vector3::UP, actor.body.get_rotation().y);
-        for &kind in &[HandMove::Punch, HandMove::GrabCrush] {
+        for &kind in &[HandMove::Punch, HandMove::GrabCrush, HandMove::Kick] {
             if let Some(point) = self.valid_hand_point(actor, kind, &pose, aim) {
                 let dist = horizontal(point - origin).length();
                 let arm_reach = height
                     * match kind {
                         HandMove::Punch => 0.34,
                         HandMove::GrabCrush => 0.25,
+                        HandMove::Kick => 0.18,
                     };
                 if dist <= arm_reach {
                     self.begin_hand_move(actor, kind, HandTarget::Scenery(index), point);
@@ -340,8 +419,11 @@ impl HarborRound {
         let height = actor.height(self.max_height);
         // Any giant tall enough to swing can punch an intact building wall/roof in front of her,
         // while character-to-character hand attacks strictly enforce the relative size ratios.
+        // The kick has its own low rule below (the shoe only needs to overlap the target).
         let size_ok = if target.footprint.is_some() && kind == HandMove::Punch {
             target.height * 0.93 >= height * 0.27
+        } else if target.footprint.is_some() && kind == HandMove::Kick {
+            target.height * 0.95 >= height * 0.04
         } else {
             kind.size_allows(height, target.height)
         };
@@ -366,12 +448,14 @@ impl HarborRound {
                     0.34..=0.93
                 }
             }
+            HandMove::Kick => 0.02..=0.30,
         };
         if !permitted_height.contains(&height_fraction) {
             return None;
         }
         // Stop just before the face of a solid target so scenery can be attacked but walls still occlude.
-        let eye = origin + Vector3::UP * height * if kind == HandMove::Punch { 0.72 } else { 0.32 };
+        let eye = origin
+            + Vector3::UP * height * if kind == HandMove::Kick { 0.35 } else { if kind == HandMove::Punch { 0.72 } else { 0.32 } };
         let mut space = actor.body.get_world_3d()?.get_direct_space_state()?;
         let query = PhysicsRayQueryParameters3D::create_ex(eye, eye.lerp(point, 0.98))
             .collision_mask(SIGHT_MASK)
@@ -401,7 +485,10 @@ impl HarborRound {
                 });
                 if covered {
                     self.release_hand_target(&mut attack, rival);
-                    actor.body.call("finish_hand_action", &[]);
+                    actor.body.call(
+                        &Self::finish_visual(attack.kind),
+                        &[],
+                    );
                     continue;
                 }
             }
@@ -409,9 +496,17 @@ impl HarborRound {
             if attack.progress < 1.0 {
                 actor.hand_attack = Some(attack);
             } else {
-                actor.body.call("finish_hand_action", &[]);
+                actor.body.call(&Self::finish_visual(attack.kind), &[]);
             }
         }
+    }
+
+    fn finish_visual(kind: HandMove) -> StringName {
+        StringName::from(if kind == HandMove::Kick {
+            "finish_kick"
+        } else {
+            "finish_hand_action"
+        })
     }
 
     fn advance_hand_attack(
@@ -453,6 +548,7 @@ impl HarborRound {
                     })
                     .map(|npc| TargetPose::character(&npc.body, npc.size.height, npc.size.radius)),
                 HandTarget::Scenery(index) => self.scenery_hand_pose(index),
+                HandTarget::Air => None,
             };
             let aim = Vector3::FORWARD.rotated(Vector3::UP, actor.body.get_rotation().y);
             if let Some(point) =
@@ -470,43 +566,55 @@ impl HarborRound {
         if crushing {
             sample = CRUSH_TIME;
         }
-        let palm = actor
-            .body
-            .call(
-                "show_hand_action",
-                &[
-                    (attack.kind as i32).to_variant(),
-                    sample.to_variant(),
-                    dt.to_variant(),
-                    attack.point.to_variant(),
-                ],
-            )
-            .to::<Vector3>();
+        let contact_at = if attack.kind == HandMove::Kick {
+            let result = actor.body.call(
+                "show_kick",
+                &[sample.to_variant(), dt.to_variant()],
+            );
+            result
+                .to::<VarDictionary>()
+                .get("foot_world")
+                .and_then(|value| value.try_to::<Vector3>().ok())
+                .unwrap_or(Vector3::ZERO)
+        } else {
+            actor
+                .body
+                .call(
+                    "show_hand_action",
+                    &[
+                        (attack.kind as i32).to_variant(),
+                        sample.to_variant(),
+                        dt.to_variant(),
+                        attack.point.to_variant(),
+                    ],
+                )
+                .to::<Vector3>()
+        };
 
         let height = actor.height(self.max_height);
-        if at_contact && in_reach && palm.distance_to(attack.point) <= height * 0.21 {
+        if at_contact && in_reach && contact_at.distance_to(attack.point) <= height * 0.21 {
             match attack.kind {
                 HandMove::GrabCrush => self.grasp_hand_target(attack, rival.as_deref_mut(), height),
-                HandMove::Punch => {
-                    self.damage_hand_target(actor, attack, rival.as_deref_mut(), palm)
+                HandMove::Punch | HandMove::Kick => {
+                    self.damage_hand_target(actor, attack, rival.as_deref_mut(), contact_at)
                 }
             }
         }
         if let Some(held) = &mut attack.held {
             match held {
                 HeldTarget::Character { body, height, .. } => {
-                    body.set_global_position(palm - Vector3::UP * *height * 0.5);
+                    body.set_global_position(contact_at - Vector3::UP * *height * 0.5);
                 }
                 HeldTarget::Scenery(index) => {
                     self.targets[*index]
                         .node
-                        .call("hold_for_hand_attack", &[palm.to_variant()]);
+                        .call("hold_for_hand_attack", &[contact_at.to_variant()]);
                 }
             }
         }
         if crushing {
             self.release_hand_target(attack, rival.as_deref_mut());
-            self.damage_hand_target(actor, attack, rival, palm);
+            self.damage_hand_target(actor, attack, rival, contact_at);
         }
     }
 
@@ -553,6 +661,7 @@ impl HarborRound {
                 attack.held = Some(HeldTarget::Scenery(index));
                 return;
             }
+            HandTarget::Air => return,
         };
         attack.held = Some(HeldTarget::Character {
             height,
@@ -600,30 +709,44 @@ impl HarborRound {
         actor: &mut Giant,
         attack: &HandAttack,
         rival: Option<&mut Giant>,
-        palm: Vector3,
+        contact_at: Vector3,
     ) {
+        if matches!(attack.target, HandTarget::Air) {
+            return;
+        }
         let crushing = attack.kind == HandMove::GrabCrush;
+        let kick = attack.kind == HandMove::Kick;
         if let Some(mut audio) = self.audio() {
             audio.call(
                 "play_hand_action",
                 &[
-                    StringName::from(if crushing { "crush" } else { "punch" }).to_variant(),
-                    palm.to_variant(),
+                    StringName::from(if crushing {
+                        "crush"
+                    } else if kick {
+                        "kick"
+                    } else {
+                        "punch"
+                    })
+                    .to_variant(),
+                    contact_at.to_variant(),
                     actor.height(self.max_height).to_variant(),
                 ],
             );
         }
-        let punch_damage = 2.0 * self.growth_stat(actor, self.combat_rules().base_attack);
+        let strike_damage = (if kick { 1.0 } else { 2.0 })
+            * self.growth_stat(actor, self.combat_rules().base_attack);
         match attack.target {
             HandTarget::Giant(_) => {
                 let rival = rival.unwrap();
                 let damage = if crushing {
                     self.growth_stat(rival, self.combat_rules().base_health)
                 } else {
-                    punch_damage
+                    strike_damage
                 };
                 let method = if crushing {
                     DefeatMethod::GrabCrush
+                } else if kick {
+                    DefeatMethod::Kick
                 } else {
                     DefeatMethod::Punch
                 };
@@ -638,17 +761,20 @@ impl HarborRound {
                     .iter_mut()
                     .find(|npc| npc.body.instance_id() == id)
                     .unwrap();
-                npc.hurt(punch_damage, crushing || self.growth_rules.is_none());
+                npc.hurt(strike_damage, crushing || self.growth_rules.is_none());
                 if crushing {
                     npc.body.hide();
                 }
             }
-            HandTarget::Scenery(index) => self.damage_hand_scenery(actor, index, crushing),
+            HandTarget::Scenery(index) => {
+                self.damage_hand_scenery(actor, index, crushing, if kick { 0.5 } else { 1.0 })
+            }
+            HandTarget::Air => return,
         }
-        let radius = actor.height(self.max_height) * 0.065;
+        let radius = actor.height(self.max_height) * if kick { 0.05 } else { 0.065 };
         self.show_impact(
             ImpactArea {
-                center: palm,
+                center: contact_at,
                 yaw: 0.0,
                 radii: Vector2::splat(radius),
             },
@@ -658,21 +784,28 @@ impl HarborRound {
         );
     }
 
-    fn damage_hand_scenery(&mut self, actor: &mut Giant, index: usize, crushing: bool) {
+    fn damage_hand_scenery(
+        &mut self,
+        actor: &mut Giant,
+        index: usize,
+        crushing: bool,
+        power: f32,
+    ) {
         let growth = self.growth_rules;
         let rebuild = self.building_rebuild_time();
         let target = &mut self.targets[index];
         let building = target.footprint.building;
-        let hit = if growth.is_some() {
-            if building {
-                2.0 * GROWTH_BUILDING_INTEGRITY
-                    / growth_building_hits(actor.height(self.max_height)) as f32
+        let hit = power
+            * if growth.is_some() {
+                if building {
+                    2.0 * GROWTH_BUILDING_INTEGRITY
+                        / growth_building_hits(actor.height(self.max_height)) as f32
+                } else {
+                    6000.0
+                }
             } else {
-                6000.0
-            }
-        } else {
-            2.0
-        };
+                2.0
+            };
         self.strike += 1;
         let destroyed = match target.integrity.hit(self.strike, hit, crushing) {
             Damage::Ignored => return,
@@ -702,7 +835,7 @@ impl HarborRound {
 
 #[cfg(test)]
 mod tests {
-    use super::HandMove::{GrabCrush, Punch};
+    use super::HandMove::{GrabCrush, Kick, Punch};
 
     #[test]
     fn hand_attack_ratios_include_equality_and_use_the_smaller_height() {
@@ -716,5 +849,19 @@ mod tests {
             assert!(!Punch.size_allows(factor, 2.001 * factor));
             assert!(!Punch.size_allows(2.001 * factor, factor));
         }
+    }
+
+    #[test]
+    fn kick_covers_targets_that_punch_cannot_reach() {
+        // A rival too large for the 2x punch rule is exactly the kick fallback case.
+        assert!(!Punch.size_allows(10.0, 30.0));
+        assert!(Kick.size_allows(10.0, 30.0));
+        // Targets shorter than the shoe's clearance pass under the kick.
+        assert!(!Kick.size_allows(10.0, 0.39));
+        assert!(Kick.size_allows(10.0, 0.40));
+        // The kick is the quick, short-range option.
+        assert!(Kick.contact() < Punch.contact());
+        assert!(Kick.duration(1.0) < Punch.duration(1.0));
+        assert!(Kick.reach() < Punch.reach());
     }
 }

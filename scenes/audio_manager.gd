@@ -465,6 +465,10 @@ func play_hand_action(kind: StringName, position: Vector3, height: float) -> boo
 			id = &"hand_punch"
 			base_db = 0.0
 			dist_mult = 8.5
+		&"kick":
+			id = &"hand_punch"
+			base_db = -1.0
+			dist_mult = 7.5
 		&"crush":
 			id = &"hand_crush"
 			base_db = 0.5

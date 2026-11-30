@@ -28,6 +28,17 @@ const PALM_GRASP_OFFSET_L := Vector3(0.036, 0.078, 0.008)
 const PUNCH_IMPACT_TIME := 0.455
 const PUNCH_TARGET_LOCAL := Vector3(-0.02, 1.22, 0.74)
 
+# Low direct kick (不抬脚的小幅度踢腿) -> stay planted -> low forward snap -> recover.
+# The right leg sweeps out from its rest stance instead of chambering the knee first,
+# so the raised-foot windup of a full front kick never appears.
+const KICK_IMPACT_TIME := 0.42
+## Reference wall-clock length at 25.2 m scale for previews/tests; when the kick is
+## wired into gameplay the Rust action will own its own duration (as with the punch).
+const KICK_DURATION := 0.90
+## Ankle offset from the kicking (right) foot's rest position at contact, in skeleton
+## units. +Z is model forward; the ankle only clears the ground by 0.065 (~1 m world).
+const KICK_CONTACT_OFFSET := Vector3(-0.025, 0.065, 0.300)
+
 # Heavy area sit-crush (坐压) -> hold & pack -> slow hand-assisted push-up recovery.
 const SIT_CRUSH_DURATION := 4.80
 const SIT_CRUSH_DROP_START := 0.30
@@ -370,6 +381,16 @@ var _punch_eye_override := 0.0
 var _left_at_punch: Vector3
 var _right_at_punch: Vector3
 
+# Low direct kick (不抬脚的小幅度踢腿) action state.
+var _kick_active := false
+var _kick_impact_emitted := false
+var _kick_exit_blend := 0.0
+var _kick_eye_target := Vector2.ZERO
+var _kick_eye_override := 0.0
+var _kick_start_yaw := 0.0
+var _left_at_kick: Vector3
+var _right_at_kick: Vector3
+
 # Heavy area sit-crush (坐压) action state.
 var _sit_crush_active := false
 var _sit_crush_impact_emitted := false
@@ -457,6 +478,8 @@ func _ready() -> void:
 	_right_at_pickup = _right_ankle
 	_left_at_punch = _left_ankle
 	_right_at_punch = _right_ankle
+	_left_at_kick = _left_ankle
+	_right_at_kick = _right_ankle
 	_left_at_sit = _left_ankle
 	_right_at_sit = _right_ankle
 	_left_at_sit_idle = _left_ankle
@@ -833,7 +856,7 @@ func stop_carry_velocity(delta: float) -> Vector3:
 func show_hand_action(kind: int, progress: float, delta: float, target: Vector3) -> Vector3:
 	var dt := clampf(delta, 0.0, 0.05)
 	_check_teleport()
-	if not _pickup_crush_active and not _punch_active:
+	if not _pickup_crush_active and not _punch_active and not _kick_active:
 		_capture_snapshot()
 		_left_at_pickup = _left_ankle
 		_right_at_pickup = _right_ankle
@@ -845,6 +868,7 @@ func show_hand_action(kind: int, progress: float, delta: float, target: Vector3)
 		_punch_impact_emitted = false
 		_pickup_exit_blend = 0.0
 		_punch_exit_blend = 0.0
+		_kick_exit_blend = 0.0
 		_hand_start_yaw = angle_difference(global_rotation.y, _prev_body_yaw + _visual_yaw_offset)
 		_prev_body_yaw = global_rotation.y
 		_stride = 0.0
@@ -884,6 +908,80 @@ func finish_hand_action() -> void:
 		_reset_turn_tracks()
 
 
+## Low direct kick (不抬脚的小幅度踢腿). Normalized progress in [0, 1]; the pose is
+## complete at progress 1.0, after which the caller hands control back to show_motion().
+## The right leg sweeps forward from rest without a chambered knee lift.
+## Deliberately NOT wired into round/input yet: kick gameplay (reach, damage and
+## AI) will be added on top of this animation in a later pass.
+func show_kick(progress: float, delta: float) -> Dictionary:
+	var t := clampf(progress, 0.0, 1.0)
+	var dt := clampf(delta, 0.0, 0.05)
+	_check_teleport()
+	if not _kick_active:
+		_capture_snapshot()
+		_left_at_kick = _left_ankle
+		_right_at_kick = _right_ankle
+		_kick_active = true
+		_kick_impact_emitted = t >= KICK_IMPACT_TIME
+		_kick_exit_blend = 0.0
+		_pickup_exit_blend = 0.0
+		_punch_exit_blend = 0.0
+		_sit_crush_exit_blend = 0.0
+		_sit_idle_exit_blend = 0.0
+		_kick_start_yaw = angle_difference(global_rotation.y, _prev_body_yaw + _visual_yaw_offset)
+		_prev_body_yaw = global_rotation.y
+		_stride = 0.0
+		_foot_stride = 0.0
+		_move_drive = 0.0
+		_prev_speed = 0.0
+		_cycle = 0.0
+		_clear_stop_state()
+		_cancel_standing_turn()
+		_walk_was_moving = false
+	_visual_yaw_offset = lerpf(_kick_start_yaw, 0.0, smoothstep(0.0, 0.16, t))
+	_model.rotation.y = _model_base_yaw + _visual_yaw_offset
+	_breath = fmod(_breath + dt * 1.55, TAU)
+	_idle_look_time = fmod(_idle_look_time + dt, 1000.0)
+	var impact_just_hit := _kick_pose(t, dt)
+	_prev_giant_pos = global_position
+	_update_impact_jolt(dt)
+	_update_hair(dt, true)
+	_update_gaze(dt)
+	if _active_skin != null:
+		_active_skin.follow_pose()
+		_pin_skin_feet()
+	var phase := "plant"
+	if t >= 0.80:
+		phase = "recover"
+	elif t >= 0.56:
+		phase = "retract"
+	elif t >= KICK_IMPACT_TIME:
+		phase = "hold"
+	elif t >= 0.30:
+		phase = "strike"
+	elif t >= 0.10:
+		phase = "windup"
+	return {
+		"impact_just_hit": impact_just_hit,
+		"phase": phase,
+		"progress": t,
+		"foot_world": _skeleton.to_global(_skeleton.get_bone_global_pose(_right.foot).origin),
+		"toe_world": _skeleton.to_global(_skeleton.get_bone_global_pose(_right.toe).origin),
+	}
+
+
+func finish_kick(immediate := false) -> void:
+	if _kick_active:
+		if not immediate:
+			_capture_snapshot()
+		_kick_exit_blend = 0.0 if immediate else 1.0
+		_kick_active = false
+		_kick_impact_emitted = false
+		_reset_turn_tracks()
+	elif immediate:
+		_kick_exit_blend = 0.0
+
+
 func show_sit_crush(progress: float, delta: float) -> Dictionary:
 	var t := clampf(progress, 0.0, 1.0)
 	var dt := clampf(delta, 0.0, 0.05)
@@ -902,6 +1000,7 @@ func show_sit_crush(progress: float, delta: float) -> Dictionary:
 		_sit_crush_exit_blend = 0.0
 		_pickup_exit_blend = 0.0
 		_punch_exit_blend = 0.0
+		_kick_exit_blend = 0.0
 		_sit_crush_start_yaw = angle_difference(global_rotation.y, _prev_body_yaw + _visual_yaw_offset)
 		_prev_body_yaw = global_rotation.y
 		_stride = 0.0
@@ -1005,6 +1104,7 @@ func show_sit_idle(delta: float, blend_in := true) -> Dictionary:
 		_sit_idle_exit_blend = 0.0
 		_pickup_exit_blend = 0.0
 		_punch_exit_blend = 0.0
+		_kick_exit_blend = 0.0
 		_sit_idle_enter_blend = 1.0 if (blend_in and dt > 0.0) else 0.0
 		_sit_idle_time = 0.0
 		_prev_body_yaw = global_rotation.y
@@ -1131,6 +1231,7 @@ func show_motion(speed: float, _legacy_pose: float, delta: float,
 
 	_pickup_exit_blend = move_toward(_pickup_exit_blend, 0.0, dt * 6.5)
 	_punch_exit_blend = move_toward(_punch_exit_blend, 0.0, dt * 6.5)
+	_kick_exit_blend = move_toward(_kick_exit_blend, 0.0, dt * 6.5)
 	_sit_crush_exit_blend = move_toward(_sit_crush_exit_blend, 0.0, dt * 6.5)
 	_sit_idle_exit_blend = move_toward(_sit_idle_exit_blend, 0.0, dt * 6.5)
 	_stop_just_landed = ""
@@ -1148,7 +1249,8 @@ func show_motion(speed: float, _legacy_pose: float, delta: float,
 	_update_gaze(dt)
 	if _active_skin != null:
 		_active_skin.follow_pose()
-		if maxf(maxf(_pickup_exit_blend, _punch_exit_blend), maxf(_sit_crush_exit_blend, _sit_idle_exit_blend)) <= 0.001:
+		if maxf(maxf(_pickup_exit_blend, _punch_exit_blend), maxf(_sit_crush_exit_blend,
+				maxf(_sit_idle_exit_blend, _kick_exit_blend))) <= 0.001:
 			_pin_skin_feet()
 	if landed:
 		return _foot_contact(_left if landed_side == "L" else _right)
@@ -1222,7 +1324,7 @@ func _check_teleport() -> void:
 	var scale_ratio := maxf(_model.scale.z / _model_base_scale, 0.25)
 	var jump := Vector2(global_position.x - _prev_giant_pos.x, global_position.z - _prev_giant_pos.z).length()
 	var yaw_jump := absf(angle_difference(_prev_body_yaw, global_rotation.y)) if _yaw_initialized else 0.0
-	var external_yaw_snap := (not _pickup_crush_active and not _punch_active and not _sit_crush_active and not _sit_idle_active and yaw_jump > 0.65)
+	var external_yaw_snap := (not _pickup_crush_active and not _punch_active and not _kick_active and not _sit_crush_active and not _sit_idle_active and yaw_jump > 0.65)
 	if jump > maxf(2.5 * scale_ratio, 2.5) or external_yaw_snap:
 		_clear_stop_state()
 		_foot_stride = 0.0
@@ -2051,7 +2153,8 @@ func _walk_pose(dt: float) -> void:
 	var r_foot_toe := r_step_toe
 
 	# Blend smoothly back into locomotion after hand or seated actions.
-	var exit_blend := maxf(maxf(_sit_crush_exit_blend, _sit_idle_exit_blend), maxf(_pickup_exit_blend, _punch_exit_blend))
+	var exit_blend := maxf(maxf(_sit_crush_exit_blend, _sit_idle_exit_blend),
+			maxf(_pickup_exit_blend, maxf(_punch_exit_blend, _kick_exit_blend)))
 	if exit_blend > 0.001:
 		var t := smoothstep(0.0, 1.0, exit_blend)
 		hip = hip.lerp(_snap_hip, t)
@@ -3563,6 +3666,162 @@ func _punch_pose(t: float, dt: float) -> void:
 		_hair_rot_vel += 2.4
 
 
+func _kick_pose(t: float, dt: float) -> bool:
+	# Normalized timeline t in [0.0, 1.0] (0.90s at 25.2 m scale):
+	# 0.00..0.10: small weight shift onto the left support leg; both feet stay planted.
+	# 0.10..0.30: the right leg sweeps forward low instead of chambering the knee.
+	# 0.30..0.42: direct low snap; the instep/toe reaches forward at t=0.42.
+	# 0.42..0.56: short hold near the ground while the body settles back.
+	# 0.56..0.82: the right foot slides back low under the body.
+	# 0.82..1.00: weight settles, arms return to idle.
+
+	var enter_t := 1.0 - _smoother(0.0, 0.06, t)
+	var idle_tail := _smoother(0.86, 1.0, t)
+
+	var load := _bell(t, 0.02, 0.16, 0.80, 0.97)
+	var windup := _bell(t, 0.06, 0.20, 0.32, 0.44)
+	var drive := _bell(t, 0.30, 0.40, 0.52, 0.66)
+	var recoil := _bell(t, 0.42, 0.48, 0.60, 0.74)
+
+	var breath_sin := sin(_breath)
+	var idle_blend := clampf((1.0 - _smoother(0.0, 0.07, t)) + idle_tail, 0.0, 1.0)
+	var contra := (sin(_idle_look_time * 0.42 + 0.5) * 0.72 + sin(_idle_look_time * 0.19) * 0.28) * idle_blend
+	var idle_sway_x := contra * 0.014
+	var breath_y := breath_sin * (0.0042 * idle_blend + 0.0018 * (1.0 - idle_blend))
+
+	# --- 1. Support leg & kicking foot path (planted left foot never slips) ---
+	var ground_plant := _smoother(0.80, 0.93, t)
+	_update_leg_ground(_left, _left.ankle_rest, 1.0, dt)
+	_update_leg_ground(_right, _right.ankle_rest, ground_plant, dt)
+	var l_ankle := _left.ankle_rest + Vector3(0.0, _left.ground_y, 0.0)
+	var r_ankle := _eval_vec3_curve([
+		[0.00, _right.ankle_rest],
+		[0.10, _right.ankle_rest + Vector3(-0.010, 0.000, -0.012)],
+		[0.22, _right.ankle_rest + Vector3(-0.018, 0.006, 0.050)],
+		[0.32, _right.ankle_rest + Vector3(-0.024, 0.040, 0.170)],
+		[KICK_IMPACT_TIME, _right.ankle_rest + KICK_CONTACT_OFFSET],
+		[0.50, _right.ankle_rest + KICK_CONTACT_OFFSET + Vector3(0.0, 0.005, 0.015)],
+		[0.60, _right.ankle_rest + Vector3(-0.024, 0.045, 0.180)],
+		[0.72, _right.ankle_rest + Vector3(-0.018, 0.014, 0.045)],
+		[0.84, _right.ankle_rest + Vector3(-0.008, 0.002, -0.004)],
+		[0.92, _right.ankle_rest],
+		[1.00, _right.ankle_rest],
+	], t)
+	r_ankle.y += _right.ground_y * ground_plant
+	r_ankle.y = maxf(r_ankle.y, _right.ankle_rest.y + _right.ground_y * ground_plant)
+	var foot_curve := _eval_vec3_curve([
+		# x = pitch (+ toes down), y = roll, z = yaw. The foot stays nearly flat because
+		# the kick never lifts the leg; a small toe-down keeps the instep leading.
+		[0.00, Vector3.ZERO],
+		[0.14, Vector3(0.000, 0.020, -0.008)],
+		[0.30, Vector3(0.050, 0.030, -0.015)],
+		[0.36, Vector3(0.100, 0.035, -0.020)],
+		[KICK_IMPACT_TIME, Vector3(0.160, 0.035, -0.020)],  # low instep/toe strike
+		[0.50, Vector3(0.140, 0.035, -0.020)],
+		[0.64, Vector3(0.040, 0.025, -0.010)],  # foot relaxes while sliding back
+		[0.80, Vector3(0.008, 0.010, 0.000)],
+		[0.92, Vector3.ZERO],
+		[1.00, Vector3.ZERO],
+	], t)
+	var r_pitch: float = foot_curve.x
+	var r_roll: float = foot_curve.y
+	var r_yaw: float = foot_curve.z
+	var r_toe := clampf(0.02 * windup + 0.05 * drive, 0.0, 0.10)
+	var r_splay := 0.03 * windup + 0.01 * drive
+	var l_pitch := _left.ground_pitch
+	var l_roll := _left.ground_roll
+	var l_yaw := 0.0
+	var l_toe := 0.0
+
+	# --- 2. Pelvis: shifts a little over the left support foot, opens the right hip ---
+	var slope_drop := minf(_left.ground_y, _right.ground_y)
+	var hip := _hip_rest + Vector3(
+		idle_sway_x + 0.014 * load + 0.006 * windup + 0.003 * drive,
+		-0.012 + breath_y - 0.010 * load - 0.010 * windup - 0.008 * drive - 0.005 * recoil + slope_drop - _impact_jolt * 0.008,
+		-0.004 * windup - 0.008 * drive - 0.004 * recoil
+	)
+	var hip_pitch := 0.014 * windup + 0.007 * drive - 0.004 * recoil + _impact_jolt * 0.010
+	var hip_yaw := -0.018 * windup + 0.032 * drive - 0.010 * recoil + contra * 0.022
+	var hip_roll := 0.012 * load + 0.007 * drive + contra * 0.022
+	var hip_rot := _pose("spine", hip_pitch, hip_yaw, hip_roll)
+	_skeleton.set_bone_pose_position(_bone["spine"], hip)
+
+	# --- 3. Spine: tiny counter-lean away from the low kick ---
+	# Positive pitch leans forward, so the kick drives negative (backward) pitch through
+	# the chain while a little chest yaw lets the kicking hip open without losing the target.
+	var torso_yaw := -0.006 * windup + 0.014 * drive
+	var lean := -0.022 * windup - 0.038 * drive - 0.014 * recoil
+	_pose("spine.001", lean * 0.55 + _impact_jolt * 0.012, torso_yaw * 0.50,
+		0.020 * load - 0.018 * drive - contra * 0.010)
+	_pose("spine.002", lean * 0.85 + breath_sin * 0.013 * idle_blend + _impact_jolt * 0.015,
+		torso_yaw * 0.85, 0.024 * load - 0.024 * drive - contra * 0.012)
+	_pose("spine.003", lean * 0.80 + breath_sin * 0.024 * idle_blend + _impact_jolt * 0.015,
+		torso_yaw * 0.90, 0.020 * load - 0.028 * drive - contra * 0.008)
+	_pose("spine.004", lean * 0.35 - breath_sin * 0.012 * idle_blend, torso_yaw * 0.30, -0.012 * drive)
+
+	# --- 4. Head & eyes: gaze stays locked on the strike zone near the ground ---
+	var head_yaw := -(hip_yaw + torso_yaw) * 0.80 + _head_idle_gaze.x * idle_blend
+	var head_pitch := -lean * 0.30 + 0.025 * _bell(t, 0.40, 0.46, 0.52, 0.62) 		- breath_sin * 0.014 * idle_blend + _head_idle_gaze.y * idle_blend - _impact_jolt * 0.012
+	var head_roll := -0.02 * load + 0.012 * drive - contra * 0.015
+	_pose("Neck", head_pitch * 0.45, head_yaw * 0.46, head_roll * 0.45)
+	_pose("Head", head_pitch * 0.55, head_yaw * 0.54, head_roll * 0.55)
+
+	_kick_eye_override = 1.0 - idle_tail
+	_kick_eye_target = Vector2(
+		clampf(-0.02 * drive + 0.006 * windup, -0.05, 0.05),
+		0.030 * (windup + drive)
+	)
+
+	# --- 5. Arms: minimal counter-swing against the low kick ---
+	var balance := _bell(t, 0.04, 0.16, 0.62, 0.88)
+	var swing := _bell(t, 0.26, 0.40, 0.62, 0.78)
+	var breath_shrug := breath_sin * 0.020 * idle_blend - _impact_jolt * 0.020
+	_pose_local("shoulder.L", breath_shrug + 0.012 * balance, 0.0, 0.030 * balance)
+	_pose_local("shoulder.R", breath_shrug + 0.012 * balance, 0.0, -0.030 * balance)
+	var arm_breath_out := breath_sin * 0.015 * idle_blend
+	_pose("upper_arm.L", 0.02 - 0.14 * balance - 0.03 * swing, -0.05,
+		-0.44 + arm_breath_out + 0.08 * balance + 0.03 * swing + contra * 0.015)
+	_pose("upper_arm.R", 0.03 + 0.12 * balance + 0.04 * swing, 0.06,
+		0.29 - arm_breath_out - 0.06 * balance - 0.03 * swing + contra * 0.015)
+	_pose_local("forearm.L", 0.17 + 0.10 * balance, 0.0, 0.0)
+	_pose_local("forearm.R", 0.18 + 0.07 * balance, 0.0, 0.0)
+	_pose_local("hand.L", 0.06, 0.14, -0.22)
+	_pose_local("hand.R", 0.06, -0.14, 0.22)
+	_pose_fingers("L", 0.24 + 0.04 * balance)
+	_pose_fingers("R", 0.24 + 0.04 * balance)
+
+	# --- 6. Blend into the pose the action started from (walk / idle) ---
+	if enter_t > 0.001:
+		hip = hip.lerp(_snap_hip, enter_t)
+		_skeleton.set_bone_pose_position(_bone["spine"], hip)
+		hip_rot = _blend_core_from_snapshot(enter_t)
+		l_ankle = l_ankle.lerp(_left_at_kick, enter_t)
+		r_ankle = r_ankle.lerp(_right_at_kick, enter_t)
+		l_pitch = lerpf(l_pitch, _snap_left_foot.x, enter_t)
+		l_roll = lerpf(l_roll, _snap_left_foot.y, enter_t)
+		l_yaw = lerpf(l_yaw, _snap_left_foot.z, enter_t)
+		l_toe = lerpf(l_toe, _snap_left_foot.w, enter_t)
+		r_pitch = lerpf(r_pitch, _snap_right_foot.x, enter_t)
+		r_roll = lerpf(r_roll, _snap_right_foot.y, enter_t)
+		r_yaw = lerpf(r_yaw, _snap_right_foot.z, enter_t)
+		r_toe = lerpf(r_toe, _snap_right_foot.w, enter_t)
+
+	_left_ankle = l_ankle
+	_right_ankle = r_ankle
+	_plant(_left, _left_ankle, hip, hip_rot, l_pitch, l_roll, l_yaw, l_toe, 0.02 * load)
+	_plant(_right, _right_ankle, hip, hip_rot, r_pitch, r_roll, r_yaw, r_toe, r_splay)
+
+	# --- 7. Peak impact event & hair flinch ---
+	var impact_just_hit := false
+	if t >= KICK_IMPACT_TIME and not _kick_impact_emitted:
+		_kick_impact_emitted = true
+		impact_just_hit = true
+		_trigger_impact_impulse(0.30)
+		_hair_rot_vel += 0.6
+	elif t < KICK_IMPACT_TIME - 0.02:
+		_kick_impact_emitted = false
+	return impact_just_hit
+
 func _sit_crush_pose(t: float, dt: float) -> bool:
 	# Normalized timeline t in [0.0, 1.0] (4.80s default):
 	# 0.00..0.30: Look down at ground -> stagger-step feet wide with toes out -> slow invisible-chair
@@ -4608,6 +4867,8 @@ func _update_gaze(dt: float) -> void:
 			target_eye = _pickup_eye_target * _pickup_eye_override
 		elif _punch_active and _punch_eye_override > 0.001:
 			target_eye = _punch_eye_target * _punch_eye_override
+		elif _kick_active and _kick_eye_override > 0.001:
+			target_eye = _kick_eye_target * _kick_eye_override
 		elif _sit_crush_active and _sit_crush_eye_override > 0.001:
 			target_eye = _sit_crush_eye_target * _sit_crush_eye_override
 		elif _sit_idle_active:
@@ -4627,6 +4888,8 @@ func _update_gaze(dt: float) -> void:
 		_eye_gaze = _pickup_eye_target * _pickup_eye_override
 	elif _punch_active:
 		_eye_gaze = _punch_eye_target * _punch_eye_override
+	elif _kick_active:
+		_eye_gaze = _kick_eye_target * _kick_eye_override
 	elif _sit_crush_active:
 		_eye_gaze = _sit_crush_eye_target * _sit_crush_eye_override
 

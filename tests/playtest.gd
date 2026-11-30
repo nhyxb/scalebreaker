@@ -928,23 +928,30 @@ func _giant_layered_turn() -> void:
 	_check(yaw_after_side_look < 0.01 and yaw_after_rear_look < 0.01 and not bool(tel_look["standing_turning"]),
 			"orbiting the camera around a standing giant leaves body facing untouched")
 
-	# 2. Hand attacks (grab_crush / punch) only hit targets in front of current body facing;
-	#    to attack a building directly behind, the giant must turn around first.
+	# 2. Free punch always plays, but it only hits targets in front of the current body
+	#    facing; the rear building must stay untouched until the giant turns around.
 	_park_civilians(current)
 	var dock3: Node3D = current.get_node("District/Targets/DockPress3")
 	giant.position = dock3.position + Vector3(0.0, 0.03, float(dock3.footprint.z) * 0.5 + 5.0)
 	giant.rotation = Vector3(0.0, PI, 0.0)
 	_mouse(Vector2(-angle_difference(orbit.rotation.y, 0.0) / 0.0028, 0.0))
 	await _ticks(6)
+	var destroyed_before: int = int(current.snapshot().destroyed)
 	current.tap_grab_crush()
 	await _ticks(4)
 	var rear_grab_empty: bool = current.snapshot().hand_action.is_empty()
 	current.tap_punch()
 	await _ticks(4)
-	var rear_punch_empty: bool = current.snapshot().hand_action.is_empty()
+	var rear_punch_action: String = String(current.snapshot().hand_action)
+	var rear_punch_air := String(current.snapshot().get("hand_action_target", "")) == "air"
 	var facing_still_south := absf(angle_difference(PI, giant.rotation.y)) < 0.02
-	_check(rear_grab_empty and rear_punch_empty and facing_still_south,
-			"hand attacks reject targets behind the giant even when the camera looks straight at them")
+	_check(rear_grab_empty and rear_punch_action == "punch" and rear_punch_air
+			and int(current.snapshot().destroyed) == destroyed_before and facing_still_south,
+			"A free punch starts behind the giant but does not hit or turn toward the rear target")
+	for frame in 200:
+		if current.snapshot().hand_action.is_empty():
+			break
+		await physics_frame
 
 	# Face north into the same building without changing position.
 	giant.rotation = Vector3.ZERO
