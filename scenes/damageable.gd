@@ -19,6 +19,9 @@ const RUBBLE_LAYER := 16
 
 const KIT_EPSILON := 0.0001
 const COLLAPSE_SECONDS := 3.5
+const MAX_CONCURRENT_COLLAPSES := 10
+const MIN_COLLAPSE_VISIBLE_DIST := 280.0
+const MAX_COLLAPSE_VISIBLE_DIST := 1200.0
 
 @export var kind: String
 @export var historic_style: StringName
@@ -30,6 +33,8 @@ const COLLAPSE_SECONDS := 3.5
 @export var intact_scene: PackedScene
 ## Magnification applied to the raw kit units. 0 fits the model exactly into `footprint`.
 @export var kit_scale := 0.0
+## Allows vertical scaling beyond `kit_scale` to reach `footprint.y` (used for tall CBD towers).
+@export var kit_stretch_height := false
 ## Extra copies of `intact_scene` in raw kit space (container stacks, tank clusters).
 var kit_layout: Array[Transform3D] = []
 ## The batch layer that draws this building, assigned by `district_batches.gd`.
@@ -53,6 +58,9 @@ var _kit_fit := Vector3.ZERO
 var _kit_anchor := Vector3.ZERO
 static var _scorch: StandardMaterial3D
 static var _dust_mesh: SphereMesh
+static var _debris_mesh: BoxMesh
+static var _debris_mats: Dictionary = {}
+static var _active_collapses: Array[Node3D] = []
 ## PackedScene -> Array of [Mesh, Transform3D] parts (kit GLBs are tiny; instantiate once).
 static var _kit_parts: Dictionary = {}
 static var _kit_bounds: Dictionary = {}
@@ -161,10 +169,10 @@ func batch_detail_mesh() -> ArrayMesh:
 	return BuildingBatches.merge_parts(placed)
 
 
-## Far proxy: commercial/high-rise keep a Kenney `low-detail-building-*` silhouette,
-## warehouses, houses and container stacks use the shared box proxy.
+## Far proxy: commercial/CBD/campus blocks keep a Kenney `low-detail-building-*` silhouette,
+## residential houses and other small props use the shared box proxy.
 func batch_proxy() -> String:
-	if procedural_style in ["highrise", "oldharbor"]:
+	if procedural_style in ["cbd", "mixed", "campus", "highrise", "oldharbor"]:
 		var pool: PackedStringArray = BuildingBatches.LOW_DETAIL_PROXIES
 		return pool[posmod(hash(batch_spec()), pool.size())]
 	return BuildingBatches.BOX_PROXY
@@ -268,7 +276,7 @@ func _fit_kit_intact() -> void:
 		vertical = horizontal
 		if slot.y > 0.0:
 			var height_fit := slot.y / maxf(raw.size.y, KIT_EPSILON)
-			vertical = height_fit if exact_fit else minf(horizontal, height_fit)
+			vertical = height_fit if (exact_fit or kit_stretch_height) else minf(horizontal, height_fit)
 	elif exact_fit:
 		vertical = 1.0
 	var center := raw.get_center()
@@ -350,8 +358,57 @@ func release_from_hand_attack() -> void:
 		_batch_hidden(false)
 
 
+static func collapse_visible_distance(camera: Camera3D) -> float:
+	if camera == null:
+		return MIN_COLLAPSE_VISIBLE_DIST
+	var cam_y := maxf(camera.global_position.y, 0.0)
+	return clampf(MIN_COLLAPSE_VISIBLE_DIST + maxf(cam_y - 30.0, 0.0) * 2.1,
+			MIN_COLLAPSE_VISIBLE_DIST, MAX_COLLAPSE_VISIBLE_DIST)
+
+
+static func active_collapse_count() -> int:
+	_prune_active_collapses()
+	return _active_collapses.size()
+
+
+static func _prune_active_collapses() -> void:
+	for i in range(_active_collapses.size() - 1, -1, -1):
+		var item: Node3D = _active_collapses[i]
+		if not is_instance_valid(item) or item.get("_collapse") == null:
+			_active_collapses.remove_at(i)
+
+
+func _find_round_node() -> Node:
+	var cur := get_parent()
+	while cur != null:
+		if cur.name == "Round":
+			return cur
+		cur = cur.get_parent()
+	return null
+
+
+func _is_player_direct_hit(passer: CharacterBody3D, player_direct: bool) -> bool:
+	if player_direct:
+		return true
+	var round_node := _find_round_node()
+	if round_node == null:
+		return false
+	var player_giant := round_node.get_node_or_null("Giant") as CharacterBody3D
+	if player_giant == null:
+		return false
+	if passer != null:
+		return passer == player_giant
+	var giant_h := 25.2
+	var col_node := player_giant.get_node_or_null("Collision") as CollisionShape3D
+	if col_node != null and col_node.shape is CapsuleShape3D:
+		giant_h = maxf((col_node.shape as CapsuleShape3D).height, 1.0)
+	var offset := global_position - player_giant.global_position
+	var reach := giant_h * 0.45 + maxf(footprint.x, footprint.z) * 0.65
+	return Vector2(offset.x, offset.z).length() <= reach
+
+
 func strike(destroyed: bool, passer: CharacterBody3D = null, rebuild := false,
-		crushed_in_hand := false) -> StaticBody3D:
+		crushed_in_hand := false, player_direct := false) -> StaticBody3D:
 	if _destroyed:
 		return null
 	if destroyed:
@@ -371,20 +428,40 @@ func strike(destroyed: bool, passer: CharacterBody3D = null, rebuild := false,
 			floor_body = _add_ruin_floor(passer)
 		if _jolt and _jolt.is_running():
 			_jolt.kill()
-		if not is_visible_in_tree() or (batched and not _batch_is_near()):
+		var camera := get_viewport().get_camera_3d() if get_viewport() != null else null
+		var cam_dist := Vector2(camera.global_position.x - global_position.x,
+				camera.global_position.z - global_position.z).length() if camera != null else INF
+		var in_collapse_view := camera != null and cam_dist <= collapse_visible_distance(camera)
+		var player_hit := _is_player_direct_hit(passer, player_direct)
+		var can_collapse := is_visible_in_tree() and not crushed_in_hand and kind == "building" \
+				and (not historic_style.is_empty() or procedural_style != "" or intact_scene != null)
+		if not can_collapse or (not in_collapse_view and not player_hit):
 			_replace_visual(null)
-			if batched:
+			if batched or not crushed_in_hand:
 				_show_ruins()
-		elif not crushed_in_hand and kind == "building" \
-				and (not historic_style.is_empty() or procedural_style != "" or intact_scene != null):
-			if batched and _visual == null:
-				# The batch owns the intact look, so the collapse needs its own copy.
-				_materialize_visual()
-			else:
-				_ensure_intact_visual()
-			_play_procedural_collapse()
 		else:
-			_show_ruins()
+			_prune_active_collapses()
+			if _active_collapses.size() < MAX_CONCURRENT_COLLAPSES:
+				if batched and _visual == null:
+					# Materialize our own copy independent of NEAR_RADIUS so visible collapses always animate.
+					_materialize_visual()
+				else:
+					_ensure_intact_visual()
+				if _visual != null:
+					_active_collapses.append(self)
+					if batched:
+						# Keep the ruin mound on the ground immediately so the sinking building
+						# collapses into its rubble and the mound remains in place afterwards.
+						_batch_ruin(true)
+					_play_procedural_collapse()
+				else:
+					_show_ruins()
+			else:
+				# Over the concurrent collapse cap: keep the ruin mound in place and drop
+				# lightweight dust + debris without instancing a full collapse model.
+				_replace_visual(null)
+				_show_ruins()
+				_spawn_collapse_fx(1.5, true)
 		var audio := get_node_or_null("/root/HarborAudio")
 		if audio != null:
 			audio.call("play_building_event", &"collapse" if kind == "building" else &"barrier_break", global_position, footprint.y)
@@ -411,6 +488,7 @@ func restore_building() -> void:
 		return
 	_destroyed = false
 	_cracked = false
+	_active_collapses.erase(self)
 	if _collapse and _collapse.is_running():
 		_collapse.kill()
 		var dust := get_node_or_null("CollapseDust")
@@ -454,6 +532,84 @@ func _show_cracks() -> void:
 		mesh.material_overlay = _scorch
 
 
+func _debris_material() -> StandardMaterial3D:
+	var key := ruin_color.to_html(false)
+	if _debris_mats.has(key):
+		return _debris_mats[key]
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = ruin_color.darkened(0.14)
+	mat.roughness = 0.92
+	_debris_mats[key] = mat
+	return mat
+
+
+func _spawn_collapse_fx(duration: float, simplified: bool) -> void:
+	var old_dust := get_node_or_null("CollapseDust")
+	if old_dust:
+		remove_child(old_dust)
+		old_dust.queue_free()
+	var dust_root := Node3D.new()
+	dust_root.name = "CollapseDust"
+	add_child(dust_root)
+	if _dust_mesh == null:
+		_dust_mesh = SphereMesh.new()
+		_dust_mesh.radial_segments = 6
+		_dust_mesh.rings = 3
+	if _debris_mesh == null:
+		_debris_mesh = BoxMesh.new()
+		_debris_mesh.size = Vector3.ONE
+	var puff_mat := StandardMaterial3D.new()
+	puff_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	puff_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	puff_mat.albedo_color = Color("#b8a389", 0.54)
+	var base_rad := maxf(footprint.x, footprint.z) * 0.45
+	var dust_tween := dust_root.create_tween().set_parallel(true)
+	var puff_count := 3 if simplified else 6
+	for i in puff_count:
+		var a := float(i) * TAU / float(puff_count)
+		var dir := Vector3(cos(a), 0.0, sin(a))
+		var puff := MeshInstance3D.new()
+		puff.mesh = _dust_mesh
+		puff.material_override = puff_mat
+		puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		puff.position = dir * base_rad * 0.65 + Vector3.UP * 0.8
+		puff.scale = Vector3.ONE * clampf(base_rad * 0.30, 1.2, 4.2)
+		dust_root.add_child(puff)
+		var puff_end := puff.position + dir * (base_rad * 0.95) + Vector3.UP * clampf(footprint.y * 0.12 + float(i % 3) * 1.4, 2.5, 14.0)
+		dust_tween.tween_property(puff, "position", puff_end, duration * 0.95).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		dust_tween.tween_property(puff, "scale", puff.scale * 2.5, duration * 0.95)
+	dust_tween.tween_property(puff_mat, "albedo_color:a", 0.0, duration)
+
+	# Falling rubble/debris chunks bursting outward and landing on the ground.
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(absf(position.x * 53.0 + position.z * 97.0)) + 31
+	var debris_mat := _debris_material()
+	var chunk_count := 5 if simplified else 9
+	var chunk_scale := clampf(base_rad * 0.14, 0.8, 3.2)
+	var debris_time := clampf(duration * 0.65, 0.75, 1.45)
+	for i in chunk_count:
+		var a := float(i) * TAU / float(chunk_count) + rng.randf_range(-0.25, 0.25)
+		var dir := Vector3(cos(a), 0.0, sin(a))
+		var chunk := MeshInstance3D.new()
+		chunk.mesh = _debris_mesh
+		chunk.material_override = debris_mat
+		chunk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var start_h := rng.randf_range(0.15, 0.55) * minf(footprint.y, 45.0) if not simplified \
+				else rng.randf_range(1.2, 5.0)
+		chunk.position = dir * (base_rad * rng.randf_range(0.35, 0.80)) + Vector3.UP * start_h
+		chunk.scale = Vector3(chunk_scale * rng.randf_range(0.7, 1.3),
+				chunk_scale * rng.randf_range(0.45, 0.9), chunk_scale * rng.randf_range(0.7, 1.3))
+		dust_root.add_child(chunk)
+		var apex := chunk.position + dir * (base_rad * rng.randf_range(0.3, 0.65)) \
+				+ Vector3.UP * rng.randf_range(2.0, clampf(footprint.y * 0.18, 3.0, 16.0))
+		var land := dir * (base_rad * rng.randf_range(0.9, 1.45)) + Vector3.UP * (chunk.scale.y * 0.45)
+		dust_tween.tween_property(chunk, "position", apex, debris_time * 0.35).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		dust_tween.tween_property(chunk, "position", land, debris_time * 0.65).from(apex).set_delay(debris_time * 0.35).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		dust_tween.tween_property(chunk, "rotation", Vector3(rng.randf_range(-3.0, 3.0), a, rng.randf_range(-3.0, 3.0)), debris_time)
+
+	dust_tween.chain().tween_callback(dust_root.queue_free)
+
+
 func _play_procedural_collapse() -> void:
 	_visual.name = "CollapseModel"
 	var drop_h := maxf(footprint.y * 0.92, 4.0)
@@ -462,34 +618,7 @@ func _play_procedural_collapse() -> void:
 	var tilt_x := 0.24 if int(absf(position.x + position.z)) % 2 == 0 else -0.22
 	var tilt_z := 0.18 if int(absf(position.x * 3.0)) % 2 == 0 else -0.19
 
-	# Spawn dust plume around the collapsing base.
-	var dust_root := Node3D.new()
-	dust_root.name = "CollapseDust"
-	add_child(dust_root)
-	if _dust_mesh == null:
-		_dust_mesh = SphereMesh.new()
-		_dust_mesh.radial_segments = 6
-		_dust_mesh.rings = 3
-	var puff_mat := StandardMaterial3D.new()
-	puff_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	puff_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	puff_mat.albedo_color = Color("#b8a389", 0.50)
-	var base_rad := maxf(footprint.x, footprint.z) * 0.45
-	var dust_tween := dust_root.create_tween().set_parallel(true)
-	for i in 5:
-		var a := float(i) * TAU / 5.0
-		var dir := Vector3(cos(a), 0.0, sin(a))
-		var puff := MeshInstance3D.new()
-		puff.mesh = _dust_mesh
-		puff.material_override = puff_mat
-		puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		puff.position = dir * base_rad * 0.65 + Vector3.UP * 0.8
-		puff.scale = Vector3.ONE * clampf(base_rad * 0.28, 1.0, 3.2)
-		dust_root.add_child(puff)
-		dust_tween.tween_property(puff, "position", puff.position + dir * (base_rad * 0.85) + Vector3.UP * (2.5 + float(i % 3)), duration * 0.95).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		dust_tween.tween_property(puff, "scale", puff.scale * 2.4, duration * 0.95)
-	dust_tween.tween_property(puff_mat, "albedo_color:a", 0.0, duration)
-	dust_tween.chain().tween_callback(dust_root.queue_free)
+	_spawn_collapse_fx(duration, false)
 
 	_collapse = create_tween().set_parallel(true)
 	_collapse.tween_property(_visual, "position:y", -drop_h, duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
@@ -500,6 +629,7 @@ func _play_procedural_collapse() -> void:
 
 func _show_ruins() -> void:
 	_collapse = null
+	_active_collapses.erase(self)
 	if batched:
 		_replace_visual(null)
 		if not historic_style.is_empty() and ruin_floor != null:

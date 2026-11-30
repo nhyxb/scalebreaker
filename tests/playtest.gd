@@ -4,6 +4,8 @@ extends SceneTree
 const MAP := "MapSlot/Round"
 const FootfallFixture = preload("res://tests/footfall_fixture.gd")
 const DistrictBatches = preload("res://scenes/district_batches.gd")
+const DistrictExpansion = preload("res://scenes/district_expansion.gd")
+const Damageable = preload("res://scenes/damageable.gd")
 const GROWTH_PER_BUILDING := 1.10
 const CORE_SPAWN := Vector3(0.0, 0.02, -34.0)
 const BUILDING_LAYER := 8
@@ -58,6 +60,7 @@ func _run() -> void:
 	await _desk_hazards_finger_poke()
 	await _tall_own_camera_shake()
 	await _palm_sandbox_layout()
+	await _batch_radius_collapse_and_water()
 	_check(_game.get_screen() == "menu", "both modes returned to the title")
 	if FileAccess.file_exists(settings_path):
 		DirAccess.remove_absolute(settings_path)
@@ -1966,6 +1969,109 @@ func _palm_sandbox_layout() -> void:
 	_game.show_menu()
 	_check(is_equal_approx(bedroom.scale.x, original_scale) and is_zero_approx(anchor.position.z),
 			"the menu restores its tabletop layout after the palm sandbox")
+
+
+func _batch_radius_collapse_and_water() -> void:
+	var options: Dictionary = _game.default_mode_settings(0)
+	options.merge({"npc_initial": 0, "npc_respawn": false, "desk_hazards": false}, true)
+	_save_sandbox(options)
+	_game.start_sandbox()
+	await _ticks(3)
+	var current := _round()
+	var district := current.get_node("District") as Node3D
+	var batches := district.get_node("BuildingBatches")
+	var was_processing := district.is_processing()
+	district.set_process(false)
+
+	# Dynamic near-detail radius: altitude raises the split, clamped to 280..680 m.
+	var at_ground := DistrictBatches.near_radius_for(Vector3(0.0, 0.0, 0.0))
+	var at_altitude := DistrictBatches.near_radius_for(Vector3(0.0, 100.0, 0.0))
+	var at_sky := DistrictBatches.near_radius_for(Vector3(0.0, 10000.0, 0.0))
+	_check(is_equal_approx(at_ground, DistrictBatches.MIN_NEAR_RADIUS)
+			and at_altitude > at_ground and at_sky > at_altitude
+			and is_equal_approx(at_sky, DistrictBatches.MAX_NEAR_RADIUS),
+			"The near-detail radius rises with camera altitude and clamps to 280-680 m")
+	batches.call("update_for_camera", Vector3(700.0, 0.0, 700.0))
+	var low: Dictionary = batches.call("stats")
+	var low_radius := float(low["near_radius"])
+	var low_refills := int(low["refills"])
+	batches.call("update_for_camera", Vector3(700.0, 0.0, 700.0))
+	var steady: Dictionary = batches.call("stats")
+	_check(is_equal_approx(low_radius, DistrictBatches.MIN_NEAR_RADIUS)
+			and int(steady["refills"]) == low_refills,
+			"A steady street camera keeps the 280 m near split without refilling")
+	var high_at := Vector3(700.0, 180.0, 700.0)
+	batches.call("update_for_camera", high_at)
+	var high: Dictionary = batches.call("stats")
+	var expected := DistrictBatches.near_radius_for(high_at)
+	_check(int(high["refills"]) == low_refills + 1
+			and is_equal_approx(float(high["near_radius"]), expected)
+			and expected > low_radius * (1.0 + DistrictBatches.REFILL_RADIUS_RATIO),
+			"A camera rise past the 10 % radius trigger refills the near split once")
+	batches.call("update_for_camera", Vector3(700.0, 10000.0, 700.0))
+	var capped: Dictionary = batches.call("stats")
+	_check(is_equal_approx(float(capped["near_radius"]), DistrictBatches.MAX_NEAR_RADIUS)
+			and int(capped["refills"]) == int(high["refills"]) + 1,
+			"The near split tops out at the 680 m radius cap")
+
+	# Collapse cap: the eleventh simultaneous demolition settles straight into ruins.
+	var targets := district.get_node("Targets")
+	var candidates: Array[Node] = []
+	for target: Node in targets.get_children():
+		if candidates.size() >= Damageable.MAX_CONCURRENT_COLLAPSES + 2:
+			break
+		if bool(target.get("batched")) and String(target.get("kind")) == "building" \
+				and (target.get("intact_scene") != null
+						or String(target.get("procedural_style")) != ""):
+			candidates.append(target)
+	var before_active := Damageable.active_collapse_count()
+	if before_active > 0:
+		await _ticks(240)
+		before_active = Damageable.active_collapse_count()
+	_check(candidates.size() == Damageable.MAX_CONCURRENT_COLLAPSES + 2,
+			"the expanded city exposes enough batched towers for the collapse cap")
+	if candidates.size() == Damageable.MAX_CONCURRENT_COLLAPSES + 2:
+		for target in candidates:
+			target.call("strike", true, null, false, false, true)
+		var animated := 0
+		for index in Damageable.MAX_CONCURRENT_COLLAPSES:
+			if candidates[index].has_node("CollapseModel"):
+				animated += 1
+		var simplified := 0
+		for index in range(Damageable.MAX_CONCURRENT_COLLAPSES, candidates.size()):
+			if not candidates[index].has_node("CollapseModel") \
+					and candidates[index].has_node("CollapseDust"):
+				simplified += 1
+		_check(before_active == 0
+				and Damageable.active_collapse_count() == Damageable.MAX_CONCURRENT_COLLAPSES
+				and animated == Damageable.MAX_CONCURRENT_COLLAPSES and simplified == 2,
+				"Collapses above the ten-at-once cap settle straight into ruins with dust")
+
+	# Footfalls on open water skip the sole decal and splash instead.
+	var effects := current.get_node("Effects")
+	var water_at := Vector3(-120.0, 0.0, -818.1)
+	_check(DistrictExpansion.is_open_water(Vector2(water_at.x, water_at.z)),
+			"the river probe point is open water away from the bridges")
+	var splashes_before := 0
+	for child in effects.get_children():
+		if child.name == "WaterSplash":
+			splashes_before += 1
+	var camera := root.get_camera_3d()
+	var saved_camera := camera.global_position
+	camera.global_position = water_at + Vector3(0.0, 24.0, 36.0)
+	var prints_before: int = (effects.call("footprint_debug") as Array).size()
+	effects.call("footfall_effect", water_at, 0.0, Vector2(1.2, 2.4), false, 1.8, false)
+	var prints_after: int = (effects.call("footprint_debug") as Array).size()
+	var splashes_after := 0
+	for child in effects.get_children():
+		if child.name == "WaterSplash":
+			splashes_after += 1
+	camera.global_position = saved_camera
+	_check(prints_after == prints_before and splashes_after > splashes_before,
+			"A footfall on the river skips the sole decal and leaves a water splash")
+
+	district.set_process(was_processing)
+	_game.show_menu()
 
 
 func _own_camera_shake_toggle() -> void:

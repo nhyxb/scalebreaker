@@ -16,9 +16,14 @@ extends Node3D
 ## overlay, which costs nothing.
 
 const CityNightLights := preload("res://scenes/city_night_lights.gd")
-const NEAR_RADIUS := 280.0
-## The near/far split is only refreshed after the camera moved this far (metres).
+const MIN_NEAR_RADIUS := 280.0
+const MAX_NEAR_RADIUS := 680.0
+const NEAR_HEIGHT_KNEE := 35.0
+const NEAR_HEIGHT_SLOPE := 1.85
+## The near/far split is refreshed after the camera moves this far (metres) or the
+## height-derived near radius shifts by more than this fraction.
 const REFILL_STEP := 40.0
+const REFILL_RADIUS_RATIO := 0.10
 const LOW_DETAIL_PROXIES: PackedStringArray = [
 	"commercial/low-detail-building-a",
 	"commercial/low-detail-building-d",
@@ -40,12 +45,27 @@ var _ruin_node: MultiMeshInstance3D
 var _ruin_mesh: ArrayMesh
 var _ruins: Array[int] = []
 var _last_refill := Vector2(INF, INF)
+var _last_radius := -1.0
+var _near_radius := MIN_NEAR_RADIUS
 var _refills := 0
 var _refill_us := 0
 
 
+## Near detail radius scales with camera altitude above ground so high/giant views keep
+## detailed meshes well past the giant's torso while street-level stays capped at 280 m.
+static func near_radius_for(camera_pos: Vector3) -> float:
+	var cam_y := maxf(camera_pos.y, 0.0)
+	return clampf(MIN_NEAR_RADIUS + maxf(cam_y - NEAR_HEIGHT_KNEE, 0.0) * NEAR_HEIGHT_SLOPE,
+			MIN_NEAR_RADIUS, MAX_NEAR_RADIUS)
+
+
+func current_near_radius() -> float:
+	return _near_radius
+
+
 func prepare(targets: Node3D) -> void:
 	var detail_cache: Dictionary = {}
+	var palette_cache: Dictionary = {}
 	var proxy_raw: Dictionary = {}
 	for proxy: String in LOW_DETAIL_PROXIES:
 		proxy_raw[proxy] = _normalized_proxy(proxy)
@@ -61,7 +81,17 @@ func prepare(targets: Node3D) -> void:
 			detail_cache[spec] = node.call(&"batch_detail_mesh")
 			if detail_cache[spec] == null:
 				detail_cache[spec] = _box_proxy()
+			palette_cache[spec] = _extract_spec_palette(detail_cache[spec])
 		var proxy: String = node.call(&"batch_proxy")
+		var palette: Dictionary = palette_cache[spec]
+		var variation := 0.90 + 0.18 * (float(posmod(
+				int(absf(node.position.x) * 7.0 + absf(node.position.z) * 13.0), 7)) / 6.0)
+		var wall_col: Color = palette["wall"] * variation
+		wall_col.a = 1.0
+		var roof_col: Color = palette["roof"] * variation
+		roof_col.a = 1.0
+		var style := String(node.get(&"procedural_style"))
+		var win_density := 0.45 if style == "residential" else 1.0
 		var entry := {
 			"node": node,
 			"spec": spec,
@@ -69,7 +99,9 @@ func prepare(targets: Node3D) -> void:
 			"position": node.global_position,
 			"basis": node.global_transform.basis.orthonormalized(),
 			"footprint": node.footprint,
-			"color": node.call(&"batch_tint"),
+			"color": wall_col,
+			"roof_color": roof_col,
+			"window_density": win_density,
 			"ruin_color": node.ruin_color,
 			"alive": true,
 			"cracked": false,
@@ -79,7 +111,7 @@ func prepare(targets: Node3D) -> void:
 		_index_of[node] = _entries.size()
 		_entries.append(entry)
 	for spec: String in detail_cache:
-		_near_nodes[spec] = _make_layer("Near_%s" % spec.get_slice("/", -1), detail_cache[spec], true)
+		_near_nodes[spec] = _make_layer("Near_%s" % spec.get_slice("/", -1), detail_cache[spec], true, false)
 	# The far layer keeps one permanent slot per building: it is written once here and only
 	# toggled when a building crosses into the near radius or falls, so a refill never has to
 	# rewrite a thousand proxies.
@@ -92,21 +124,22 @@ func prepare(targets: Node3D) -> void:
 		entry["far_slot"] = slot
 		entry["far_zeroed"] = false
 	for proxy: String in proxy_raw:
-		var node := _make_layer("Far_%s" % String(proxy).get_slice("/", -1), proxy_raw[proxy], true)
+		var node := _make_layer("Far_%s" % String(proxy).get_slice("/", -1), proxy_raw[proxy], true, true)
 		node.multimesh.instance_count = far_counts.get(proxy, 0)
 		_far_nodes[proxy] = node
 	for i in _entries.size():
 		var entry: Dictionary = _entries[i]
 		_write_far(entry, false)
 	_ruin_mesh = _mound_proxy()
-	_ruin_node = _make_layer("Ruins", _ruin_mesh, true)
-	_refill(Vector2(0.0, 0.0), true)
+	_ruin_node = _make_layer("Ruins", _ruin_mesh, true, false)
+	_refill(Vector2(0.0, 0.0), true, MIN_NEAR_RADIUS)
 
 
-func _make_layer(node_name: String, mesh: Mesh, colors: bool) -> MultiMeshInstance3D:
+func _make_layer(node_name: String, mesh: Mesh, colors: bool, custom_data := false) -> MultiMeshInstance3D:
 	var batch := MultiMesh.new()
 	batch.transform_format = MultiMesh.TRANSFORM_3D
 	batch.use_colors = colors
+	batch.use_custom_data = custom_data
 	batch.mesh = mesh
 	var instance := MultiMeshInstance3D.new()
 	instance.name = node_name
@@ -124,16 +157,27 @@ func _make_layer(node_name: String, mesh: Mesh, colors: bool) -> MultiMeshInstan
 ## Called by `district.gd` every cull tick with the live camera position.
 func update_for_camera(at: Vector3) -> void:
 	var flat := Vector2(at.x, at.z)
-	if _last_refill.distance_squared_to(flat) < REFILL_STEP * REFILL_STEP:
+	var radius := near_radius_for(at)
+	var moved := _last_refill.distance_squared_to(flat) >= REFILL_STEP * REFILL_STEP
+	var radius_changed := _last_radius <= 0.0 \
+			or absf(radius - _last_radius) / _last_radius >= REFILL_RADIUS_RATIO
+	if not moved and not radius_changed:
 		return
-	_refill(flat, false)
+	_refill(flat, false, radius)
 
 
-func _refill(flat: Vector2, force: bool) -> void:
-	if not force and _last_refill.distance_squared_to(flat) < REFILL_STEP * REFILL_STEP:
+func _refill(flat: Vector2, force: bool, radius := -1.0) -> void:
+	var target_radius := radius if radius > 0.0 else _near_radius
+	var moved := _last_refill.distance_squared_to(flat) >= REFILL_STEP * REFILL_STEP
+	var radius_changed := _last_radius <= 0.0 \
+			or absf(target_radius - _last_radius) / _last_radius >= REFILL_RADIUS_RATIO
+	if not force and not moved and not radius_changed:
 		return
 	var begin := Time.get_ticks_usec()
 	_last_refill = flat
+	_near_radius = target_radius
+	_last_radius = target_radius
+	var near_sq := _near_radius * _near_radius
 	var near_lists: Dictionary = {}
 	for i in _entries.size():
 		var entry: Dictionary = _entries[i]
@@ -141,7 +185,7 @@ func _refill(flat: Vector2, force: bool) -> void:
 		if not entry["alive"]:
 			continue
 		var offset: Vector2 = Vector2(entry["position"].x, entry["position"].z) - flat
-		if offset.length_squared() <= NEAR_RADIUS * NEAR_RADIUS:
+		if offset.length_squared() <= near_sq:
 			var list: Array = near_lists.get_or_add(entry["spec"], [])
 			list.append(i)
 	for spec: String in _near_nodes:
@@ -178,7 +222,11 @@ func _write_far(entry: Dictionary, zeroed: bool) -> void:
 		node.multimesh.set_instance_transform(slot, HIDDEN_TRANSFORM)
 		return
 	node.multimesh.set_instance_transform(slot, _instance_transform(entry, true))
-	node.multimesh.set_instance_color(slot, CRACK_TINT if entry["cracked"] else entry["color"])
+	var cracked: bool = entry["cracked"]
+	node.multimesh.set_instance_color(slot, CRACK_TINT if cracked else entry["color"])
+	var roof: Color = (entry["roof_color"] as Color) * (CRACK_TINT if cracked else Color.WHITE)
+	var density: float = entry["window_density"]
+	node.multimesh.set_instance_custom_data(slot, Color(roof.r, roof.g, roof.b, -density if cracked else density))
 
 
 func _instance_transform(entry: Dictionary, proxy: bool) -> Transform3D:
@@ -218,7 +266,7 @@ func set_cracked(node: Node3D, cracked: bool) -> void:
 	entry["cracked"] = cracked
 	_tint_slot(entry, "near_slot", Color.WHITE if not cracked else CRACK_TINT)
 	if not entry["far_zeroed"]:
-		_tint_slot(entry, "far_slot", entry["color"] if not cracked else CRACK_TINT)
+		_write_far(entry, false)
 
 
 func show_ruin(node: Node3D) -> void:
@@ -442,6 +490,76 @@ func is_near(node: Node3D) -> bool:
 	return not entry.is_empty() and entry["near_slot"] >= 0
 
 
+## Extracts area-weighted facade (non-glass vertical faces) and roof colours from a merged
+## kit mesh so far proxies match the near buildings instead of showing blank white boxes.
+static func _extract_spec_palette(mesh: ArrayMesh) -> Dictionary:
+	var wall_fallback := Color("#747b90")
+	var roof_fallback := Color("#5b627a")
+	if mesh == null or mesh.get_surface_count() == 0:
+		return {"wall": wall_fallback, "roof": roof_fallback}
+	var mat := mesh.surface_get_material(0)
+	var tex: Texture2D = null
+	if mat is ShaderMaterial:
+		tex = (mat as ShaderMaterial).get_shader_parameter(&"albedo_tex") as Texture2D
+	elif mat is StandardMaterial3D:
+		tex = (mat as StandardMaterial3D).albedo_texture
+	if tex == null:
+		return {"wall": wall_fallback, "roof": roof_fallback}
+	var img := tex.get_image()
+	if img == null:
+		return {"wall": wall_fallback, "roof": roof_fallback}
+	if img.is_compressed():
+		img = img.duplicate() as Image
+		img.decompress()
+	var w := img.get_width()
+	var h := img.get_height()
+	if w <= 0 or h <= 0:
+		return {"wall": wall_fallback, "roof": roof_fallback}
+	var arrays := mesh.surface_get_arrays(0)
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV] if arrays[Mesh.ARRAY_TEX_UV] != null else PackedVector2Array()
+	var idx: PackedInt32Array = arrays[Mesh.ARRAY_INDEX] if arrays[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
+	var tri_count := (idx.size() if not idx.is_empty() else verts.size()) / 3
+	var wall_sum := Color(0.0, 0.0, 0.0, 0.0)
+	var wall_w := 0.0
+	var roof_sum := Color(0.0, 0.0, 0.0, 0.0)
+	var roof_w := 0.0
+	var all_wall_sum := Color(0.0, 0.0, 0.0, 0.0)
+	var all_wall_w := 0.0
+	for t in tri_count:
+		var i0 := idx[t * 3] if not idx.is_empty() else t * 3
+		var i1 := idx[t * 3 + 1] if not idx.is_empty() else t * 3 + 1
+		var i2 := idx[t * 3 + 2] if not idx.is_empty() else t * 3 + 2
+		var v0 := verts[i0]
+		var v1 := verts[i1]
+		var v2 := verts[i2]
+		var cross := (v1 - v0).cross(v2 - v0)
+		var area := cross.length() * 0.5
+		if area < 0.00001:
+			continue
+		var ny := cross.normalized().y
+		var uv := (uvs[i0] + uvs[i1] + uvs[i2]) / 3.0 if uvs.size() > 0 else Vector2.ZERO
+		var px := clampi(int(uv.x * float(w)), 0, w - 1)
+		var py := clampi(int(uv.y * float(h)), 0, h - 1)
+		var col := img.get_pixel(px, py)
+		if ny > 0.45:
+			roof_sum += col * area
+			roof_w += area
+		elif absf(ny) < 0.45:
+			all_wall_sum += col * area
+			all_wall_w += area
+			var is_glass := col.b > 0.70 and (col.b - col.r) > 0.08 and col.g > 0.52
+			if not is_glass:
+				wall_sum += col * area
+				wall_w += area
+	var wall := wall_sum / wall_w if wall_w > 0.001 \
+			else (all_wall_sum / all_wall_w if all_wall_w > 0.001 else wall_fallback)
+	var roof := roof_sum / roof_w if roof_w > 0.001 else roof_fallback
+	wall.a = 1.0
+	roof.a = 1.0
+	return {"wall": wall, "roof": roof}
+
+
 ## Debug helper for scripts/district_stats.gd and the perf probe.
 func stats() -> Dictionary:
 	var near_live := 0
@@ -457,6 +575,7 @@ func stats() -> Dictionary:
 		"far_nodes": _far_nodes.size(),
 		"near_live": near_live,
 		"far_live": far_live,
+		"near_radius": _near_radius,
 		"ruins": _ruins.size(),
 		"refills": _refills,
 		"refill_us": _refill_us,

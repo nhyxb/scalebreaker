@@ -42,7 +42,7 @@ const PLAY_EDGE_SOUTH := 704.0
 const RIVER_MAIN_HALF := 62.0
 const RIVER_BRANCH_HALF := 40.0
 const RIVER_STONE := 5.0
-const GREEN_BELT := 82.0
+const GREEN_BELT := 96.0
 const ARTERIAL_HALF := 15.0
 const ARTERIAL_BRIDGE_HALF := 17.5
 const LOCAL_HALF := 8.0
@@ -98,10 +98,21 @@ const PARKED_CARS: PackedStringArray = [
 	"car/truck", "car/police", "car/firetruck", "car/ambulance",
 ]
 
-const KIT_SCALE_TREE := 11.0
+const KIT_SCALE_TREE := 15.5
 const KIT_SCALE_LIGHT := 12.0
 const KIT_SCALE_PLANTER := 12.0
 const KIT_SCALE_CAR := 1.25
+const WATER_Y := -0.68
+const SEAWALL_BOTTOM_Y := -0.95
+const SEAWALL_TOP_Y := 0.16
+const BRIDGE_DECK_Y := 0.20
+const BRIDGE_RAIL_Y := 0.72
+const TREE_FOLIAGE_TINTS: Array[Color] = [
+	Color(0.88, 0.96, 0.80),
+	Color(0.98, 1.00, 0.86),
+	Color(0.78, 0.90, 0.74),
+	Color(0.92, 0.94, 0.76),
+]
 
 const RUIN_COLORS: Array[Color] = [
 	Color("#b9b4a9"), Color("#c6c0b3"), Color("#aab4bc"),
@@ -135,6 +146,8 @@ static var _surface_grain: NoiseTexture2D
 static var _zones_cache: Dictionary = {}
 static var _river_main_cache := PackedVector2Array()
 static var _river_branch_cache := PackedVector2Array()
+static var _river_polys_cache: Array[PackedVector2Array] = []
+static var _water_depth_tex: ImageTexture
 static var _arterial_east_cache := PackedVector2Array()
 static var _arterial_west_cache := PackedVector2Array()
 static var _occupied: Dictionary = {}
@@ -148,6 +161,12 @@ static func populate(district: Node3D, micro_ground: bool, half_width: float,
 	_occupied.clear()
 	_spawn_points = PackedVector3Array()
 	_next_id = 1
+
+	# Sink the full-map backing visual plane below the sunken river bed & seawall footing
+	# while leaving `Ground/Collision` untouched at y = 0.0 for actors and coins.
+	var ground_surface := district.get_node_or_null("Ground/Surface") as Node3D
+	if ground_surface != null:
+		ground_surface.position.y = -1.8
 
 	var roads_node: Node3D = district.get_node("Roads")
 	var targets_node: Node3D = district.get_node("Targets")
@@ -176,14 +195,15 @@ static func populate(district: Node3D, micro_ground: bool, half_width: float,
 	var tree_scales: Array[float] = []
 	var lamps: Array[Transform3D] = []
 	var cars: Dictionary[String, Array] = {}
+	var road_props: Dictionary[String, Array] = {}
 
 	_paint_ground(groups)
 	_paint_water(groups)
 	var arterial_east := _arterial_east()
 	var arterial_west := _arterial_west()
-	_build_arterials(groups, arterial_east, arterial_west, lamps, cars)
-	_build_bridges(groups, cars)
-	_build_districts(groups, targets_node, scenery, rng, trees, tree_scales, lamps, cars)
+	_build_arterials(groups, arterial_east, arterial_west, lamps, cars, road_props)
+	_build_bridges(groups, cars, road_props)
+	_build_districts(groups, targets_node, scenery, rng, trees, tree_scales, lamps, cars, road_props)
 	_build_landmark_pads(groups)
 	_build_landmarks(targets_node, scenery)
 	_build_sandbox_frame(district, half_width, south_edge, north_edge)
@@ -193,6 +213,7 @@ static func populate(district: Node3D, micro_ground: bool, half_width: float,
 	_build_tree_multimesh(batches, trees, tree_scales)
 	_build_lamp_multimesh(batches, lamps)
 	_build_car_multimesh(batches, cars)
+	_build_road_prop_multimesh(batches, road_props)
 	return _spawn_points
 
 
@@ -366,8 +387,15 @@ static func _arterial_west() -> PackedVector2Array:
 
 
 static func _in_river(p: Vector2) -> bool:
-	return _polyline_distance(p, river_main()) <= RIVER_MAIN_HALF + 1.0 \
-			or _polyline_distance(p, river_branch()) <= RIVER_BRANCH_HALF + 1.0
+	for poly in _river_merged_polys():
+		if Geometry2D.is_point_in_polygon(p, poly):
+			return true
+	return false
+
+
+static func _in_lake_water(p: Vector2, margin: float = 0.0) -> bool:
+	var d := (p - LAKE_CENTER) / Vector2(LAKE_RX * 0.58 + margin, LAKE_RZ * 0.54 + margin)
+	return d.length_squared() <= 1.0
 
 
 static func _near_river(p: Vector2, margin: float) -> bool:
@@ -375,9 +403,59 @@ static func _near_river(p: Vector2, margin: float) -> bool:
 			or _polyline_distance(p, river_branch()) <= RIVER_BRANCH_HALF + margin
 
 
-static func _near_arterial(p: Vector2) -> bool:
-	return _polyline_distance(p, _arterial_east()) <= ARTERIAL_HALF + 1.0 \
-			or _polyline_distance(p, _arterial_west()) <= ARTERIAL_HALF + 1.0
+static func _near_arterial(p: Vector2, extra_margin: float = 1.0) -> bool:
+	return _polyline_distance(p, _arterial_east()) <= ARTERIAL_HALF + extra_margin \
+			or _polyline_distance(p, _arterial_west()) <= ARTERIAL_HALF + extra_margin
+
+
+static func _on_bridge_corridor(p: Vector2, margin: float = 0.0) -> bool:
+	if _polyline_distance(p, _arterial_east()) <= ARTERIAL_HALF + 4.5 + margin:
+		return true
+	if _polyline_distance(p, _arterial_west()) <= ARTERIAL_HALF + 4.5 + margin:
+		return true
+	var ba := bp(286, 286)
+	var bb := bp(314, 330)
+	var bd := (bb - ba).normalized()
+	var bs := ba - bd * 288.0
+	var be := ba + bd * 288.0
+	var ab := be - bs
+	var t := clampf((p - bs).dot(ab) / maxf(ab.length_squared(), 0.001), 0.0, 1.0)
+	return p.distance_to(bs + ab * t) <= LOCAL_HALF + 4.5 + margin
+
+
+static func _tree_allowed(p: Vector2) -> bool:
+	if not _inside_land(p, 8.0):
+		return false
+	if _in_river(p) or _near_river(p, RIVER_STONE + 10.0):
+		return false
+	if _in_lake_water(p, 6.0):
+		return false
+	if _near_arterial(p):
+		return false
+	if _in_stadium(p, 6.0) or _in_convention(p, 6.0):
+		return false
+	return true
+
+
+## True when `p` sits on open river or lake water (excluding bridges), used to skip
+## ground footprint decals and trigger water splashes instead.
+static func is_open_water(p: Vector2) -> bool:
+	if not _in_river(p) and not _in_lake_water(p, 0.0):
+		return false
+	if _polyline_distance(p, _arterial_east()) <= ARTERIAL_BRIDGE_HALF + 2.0:
+		return false
+	if _polyline_distance(p, _arterial_west()) <= ARTERIAL_BRIDGE_HALF + 2.0:
+		return false
+	var ba := bp(286, 286)
+	var bb := bp(314, 330)
+	var bd := (bb - ba).normalized()
+	var bs := ba - bd * 288.0
+	var be := ba + bd * 288.0
+	var ab := be - bs
+	var t := clampf((p - bs).dot(ab) / maxf(ab.length_squared(), 0.001), 0.0, 1.0)
+	if p.distance_to(bs + ab * t) <= LOCAL_BRIDGE_HALF + 2.0:
+		return false
+	return true
 
 
 # ---------------------------------------------------------------------------
@@ -490,31 +568,251 @@ static func _ribbon(groups: Dictionary, key: String, pts: PackedVector2Array, ha
 # Ground paint and water
 # ---------------------------------------------------------------------------
 
+static func _tri3(groups: Dictionary, key: String, a: Vector3, b: Vector3, c: Vector3) -> void:
+	var g := _group(groups, key)
+	var n := (b - a).cross(c - a).normalized()
+	if n.length_squared() < 0.0001:
+		return
+	var base: int = g["v"].size()
+	g["v"].append(a)
+	g["v"].append(b)
+	g["v"].append(c)
+	g["n"].append(n)
+	g["n"].append(n)
+	g["n"].append(n)
+	g["i"].append(base)
+	g["i"].append(base + 1)
+	g["i"].append(base + 2)
+
+
+static func _quad3(groups: Dictionary, key: String, a: Vector3, b: Vector3, c: Vector3, d: Vector3) -> void:
+	_tri3(groups, key, a, b, c)
+	_tri3(groups, key, a, c, d)
+
+
+static func _ribbon_outline(pts: PackedVector2Array, half: float) -> PackedVector2Array:
+	var poly := PackedVector2Array()
+	if pts.size() < 2:
+		return poly
+	var left := PackedVector2Array()
+	var right := PackedVector2Array()
+	for i in pts.size():
+		var prev_t := (pts[1] - pts[0]).normalized() if i == 0 else (pts[i] - pts[i - 1]).normalized()
+		var next_t := prev_t if i == pts.size() - 1 else (pts[i + 1] - pts[i]).normalized()
+		var tangent := (prev_t + next_t).normalized()
+		if tangent.length_squared() < 0.000001:
+			tangent = prev_t
+		var normal := Vector2(-tangent.y, tangent.x)
+		var join := normal.dot(Vector2(-prev_t.y, prev_t.x))
+		var miter := minf(1.0 / maxf(0.4, join), 2.0)
+		left.append(pts[i] + normal * half * miter)
+		right.append(pts[i] - normal * half * miter)
+	for p in left:
+		poly.append(p)
+	for i in range(right.size() - 1, -1, -1):
+		poly.append(right[i])
+	return poly
+
+
+## Merged Y-junction river polygon with a rounded fillet at the confluence and clipped to
+## the land rectangle.
+static func _river_merged_polys() -> Array[PackedVector2Array]:
+	if not _river_polys_cache.is_empty():
+		return _river_polys_cache
+	var raw_main := PackedVector2Array()
+	_append_quad(raw_main, bp(92, 258), bp(168, 238), bp(218, 286), 24)
+	_append_quad(raw_main, bp(218, 286), bp(268, 334), bp(392, 305), 26, false)
+	var raw_branch := PackedVector2Array()
+	_append_quad(raw_branch, bp(216, 294), bp(238, 190), bp(284, 30), 32)
+	var poly_main := _ribbon_outline(raw_main, RIVER_MAIN_HALF)
+	var poly_branch := _ribbon_outline(raw_branch, RIVER_BRANCH_HALF)
+	var merged := Geometry2D.merge_polygons(poly_main, poly_branch)
+	var filleted: Array[PackedVector2Array] = []
+	for p in merged:
+		if Geometry2D.is_polygon_clockwise(p):
+			continue
+		var expanded := Geometry2D.offset_polygon(p, 18.0, Geometry2D.JOIN_ROUND)
+		for ep in expanded:
+			for fp in Geometry2D.offset_polygon(ep, -18.0, Geometry2D.JOIN_ROUND):
+				if not Geometry2D.is_polygon_clockwise(fp):
+					filleted.append(fp)
+	var land_poly := PackedVector2Array([
+		Vector2(-LAND_HALF_X, LAND_NORTH),
+		Vector2(LAND_HALF_X, LAND_NORTH),
+		Vector2(LAND_HALF_X, LAND_SOUTH),
+		Vector2(-LAND_HALF_X, LAND_SOUTH),
+	])
+	for fp in filleted:
+		for clipped in Geometry2D.intersect_polygons(fp, land_poly):
+			if not Geometry2D.is_polygon_clockwise(clipped) and clipped.size() >= 3:
+				_river_polys_cache.append(clipped)
+	return _river_polys_cache
+
+
+## Clips `poly` against all cutout polygons and triangulates every remaining outer piece.
+static func _clipped_poly_pad(groups: Dictionary, key: String, poly: PackedVector2Array,
+		cutouts: Array[PackedVector2Array], y: float) -> void:
+	var pieces: Array[PackedVector2Array] = [poly]
+	for cut in cutouts:
+		var next_pieces: Array[PackedVector2Array] = []
+		for piece in pieces:
+			for out_poly in Geometry2D.clip_polygons(piece, cut):
+				if not Geometry2D.is_polygon_clockwise(out_poly) and out_poly.size() >= 3:
+					next_pieces.append(out_poly)
+		pieces = next_pieces
+	for piece in pieces:
+		_poly_pad(groups, key, piece, y)
+
+
+## Emits 3D battered seawall faces + raised coping rim along interior river/lake shorelines.
+static func _build_embankment_wall(groups: Dictionary, poly: PackedVector2Array,
+		skip_land_edges: bool) -> void:
+	var n_pts := poly.size()
+	if n_pts < 3:
+		return
+	var normals: Array[Vector2] = []
+	normals.resize(n_pts)
+	for i in n_pts:
+		var a := poly[i]
+		var b := poly[(i + 1) % n_pts]
+		var d := b - a
+		if d.length_squared() < 0.0001:
+			normals[i] = Vector2.ZERO
+			continue
+		var n := Vector2(-d.y, d.x).normalized()
+		var mid := (a + b) * 0.5
+		if Geometry2D.is_point_in_polygon(mid + n * 0.4, poly):
+			n = -n
+		normals[i] = n
+	for i in n_pts:
+		var a := poly[i]
+		var b := poly[(i + 1) % n_pts]
+		var n := normals[i]
+		if n == Vector2.ZERO:
+			continue
+		var mid := (a + b) * 0.5
+		if skip_land_edges and (absf(mid.x) > LAND_HALF_X - 1.5 or mid.y < LAND_NORTH + 1.5 or mid.y > LAND_SOUTH - 1.5):
+			continue
+		if _on_bridge_corridor(mid, 2.0):
+			continue
+		var batter := 0.55
+		var coping_w := 2.4
+		var curb_out := 2.65
+		var a_bot := Vector3(a.x, SEAWALL_BOTTOM_Y, a.y)
+		var b_bot := Vector3(b.x, SEAWALL_BOTTOM_Y, b.y)
+		var a_top := Vector3(a.x + n.x * batter, SEAWALL_TOP_Y, a.y + n.y * batter)
+		var b_top := Vector3(b.x + n.x * batter, SEAWALL_TOP_Y, b.y + n.y * batter)
+		var a_rim := Vector3(a.x + n.x * coping_w, SEAWALL_TOP_Y, a.y + n.y * coping_w)
+		var b_rim := Vector3(b.x + n.x * coping_w, SEAWALL_TOP_Y, b.y + n.y * coping_w)
+		var a_gnd := Vector3(a.x + n.x * curb_out, -0.06, a.y + n.y * curb_out)
+		var b_gnd := Vector3(b.x + n.x * curb_out, -0.06, b.y + n.y * curb_out)
+		_quad3(groups, "seawall", a_bot, b_bot, b_top, a_top)
+		_quad3(groups, "shore", a_top, b_top, b_rim, a_rim)
+		_quad3(groups, "seawall", a_rim, b_rim, b_gnd, a_gnd)
+
+
 static func _paint_ground(groups: Dictionary) -> void:
 	var z := zones()
-	# One soft base sheet keeps every square metre of the tray on the same calm tone.
-	_rect(groups, "urban", Vector2(0.0, LAND_CENTER_Z),
-			Vector2(LAND_HALF_X * 2.0, LAND_SOUTH - LAND_NORTH), 0.0, -0.062)
-	_poly_pad(groups, "residential", z["nw"], -0.054)
-	_poly_pad(groups, "campus", z["ne"], -0.054)
-	_poly_pad(groups, "mixed", z["sw"], -0.054)
-	_rect(groups, "cbd", CBD_CENTER, CBD_HALF * 2.0, CBD_ROT, -0.052)
-	# South-east corner green.
-	_poly_pad(groups, "grass", z["se_green"], -0.046)
-	# River park belt follows both river arms.
-	_ribbon(groups, "grass", river_main(), RIVER_MAIN_HALF + GREEN_BELT, -0.045)
-	_ribbon(groups, "grass", river_branch(), RIVER_BRANCH_HALF + GREEN_BELT, -0.045)
-	# The north-west lake park is an organic oval, not another rectangular block.
-	_poly_pad(groups, "grass", _ellipse_poly(LAKE_CENTER, LAKE_RX, LAKE_RZ), -0.044)
-	# Stone shoreline strip under the water.
-	_ribbon(groups, "shore", river_main(), RIVER_MAIN_HALF + RIVER_STONE, -0.036)
-	_ribbon(groups, "shore", river_branch(), RIVER_BRANCH_HALF + RIVER_STONE, -0.036)
+	var rivers := _river_merged_polys()
+	var lake_poly := _ellipse_poly(LAKE_CENTER, LAKE_RX * 0.58, LAKE_RZ * 0.54, 36)
+	var all_cutouts: Array[PackedVector2Array] = []
+	all_cutouts.assign(rivers)
+	all_cutouts.append(lake_poly)
+
+	# Split `urban` and `nw` along x = LAKE_CENTER.x before clipping against `lake_poly` so the
+	# lake becomes a boundary notch rather than an interior hole (Geometry2D.triangulate_polygon
+	# does not triangulate polygons with interior holes).
+	var split_x := LAKE_CENTER.x
+	var urban_w := PackedVector2Array([
+		Vector2(-LAND_HALF_X, LAND_NORTH), Vector2(split_x, LAND_NORTH),
+		Vector2(split_x, LAND_SOUTH), Vector2(-LAND_HALF_X, LAND_SOUTH),
+	])
+	var urban_e := PackedVector2Array([
+		Vector2(split_x, LAND_NORTH), Vector2(LAND_HALF_X, LAND_NORTH),
+		Vector2(LAND_HALF_X, LAND_SOUTH), Vector2(split_x, LAND_SOUTH),
+	])
+	_clipped_poly_pad(groups, "urban", urban_w, all_cutouts, -0.062)
+	_clipped_poly_pad(groups, "urban", urban_e, all_cutouts, -0.062)
+
+	var nw_left_clip := PackedVector2Array([
+		Vector2(-LAND_HALF_X - 10.0, LAND_NORTH - 10.0), Vector2(split_x, LAND_NORTH - 10.0),
+		Vector2(split_x, LAND_SOUTH + 10.0), Vector2(-LAND_HALF_X - 10.0, LAND_SOUTH + 10.0),
+	])
+	var nw_right_clip := PackedVector2Array([
+		Vector2(split_x, LAND_NORTH - 10.0), Vector2(LAND_HALF_X + 10.0, LAND_NORTH - 10.0),
+		Vector2(LAND_HALF_X + 10.0, LAND_SOUTH + 10.0), Vector2(split_x, LAND_SOUTH + 10.0),
+	])
+	for nw_half in Geometry2D.intersect_polygons(z["nw"], nw_left_clip):
+		if not Geometry2D.is_polygon_clockwise(nw_half):
+			_clipped_poly_pad(groups, "residential", nw_half, all_cutouts, -0.054)
+	for nw_half in Geometry2D.intersect_polygons(z["nw"], nw_right_clip):
+		if not Geometry2D.is_polygon_clockwise(nw_half):
+			_clipped_poly_pad(groups, "residential", nw_half, all_cutouts, -0.054)
+	_clipped_poly_pad(groups, "campus", z["ne"], rivers, -0.054)
+	_clipped_poly_pad(groups, "mixed", z["sw"], rivers, -0.054)
+	var cbd_h := CBD_HALF
+	var cbd_poly := PackedVector2Array([
+		CBD_CENTER + _rot2(Vector2(-cbd_h.x, -cbd_h.y), CBD_ROT),
+		CBD_CENTER + _rot2(Vector2(cbd_h.x, -cbd_h.y), CBD_ROT),
+		CBD_CENTER + _rot2(Vector2(cbd_h.x, cbd_h.y), CBD_ROT),
+		CBD_CENTER + _rot2(Vector2(-cbd_h.x, cbd_h.y), CBD_ROT),
+	])
+	_clipped_poly_pad(groups, "cbd", cbd_poly, rivers, -0.052)
+
+	# South-east corner green and river green belts, clipped around the sunken channel.
+	_clipped_poly_pad(groups, "grass", z["se_green"], rivers, -0.046)
+	_clipped_poly_pad(groups, "grass", _ribbon_outline(river_main(), RIVER_MAIN_HALF + GREEN_BELT), rivers, -0.045)
+	_clipped_poly_pad(groups, "grass", _ribbon_outline(river_branch(), RIVER_BRANCH_HALF + GREEN_BELT), rivers, -0.045)
+
+	# Lake park grass as an explicit annulus ring around the sunken lake basin.
+	var lake_outer := _ellipse_poly(LAKE_CENTER, LAKE_RX, LAKE_RZ, 36)
+	for i in 36:
+		var j := (i + 1) % 36
+		_quad(groups, "grass", lake_poly[i], lake_outer[i], lake_outer[j], lake_poly[j], -0.044)
+
+	# 3D stone embankment walls + coping rim along both river banks and the lake edge.
+	for rpoly in rivers:
+		_build_embankment_wall(groups, rpoly, true)
+	_build_embankment_wall(groups, lake_poly, false)
 
 
 static func _paint_water(groups: Dictionary) -> void:
-	_ribbon(groups, "water", river_main(), RIVER_MAIN_HALF, -0.019)
-	_ribbon(groups, "water", river_branch(), RIVER_BRANCH_HALF, -0.019)
-	_poly_pad(groups, "water", _ellipse_poly(LAKE_CENTER, LAKE_RX * 0.58, LAKE_RZ * 0.54), -0.017)
+	for rpoly in _river_merged_polys():
+		_poly_pad(groups, "water", rpoly, WATER_Y)
+	_poly_pad(groups, "water", _ellipse_poly(LAKE_CENTER, LAKE_RX * 0.58, LAKE_RZ * 0.54, 36), WATER_Y)
+
+
+static func _water_depth_texture() -> ImageTexture:
+	if _water_depth_tex != null:
+		return _water_depth_tex
+	var w := 96
+	var h := 192
+	var img := Image.create_empty(w, h, false, Image.FORMAT_R8)
+	var span_x := LAND_HALF_X * 2.0
+	var span_z := LAND_SOUTH - LAND_NORTH
+	var r_main := river_main()
+	var r_branch := river_branch()
+	for py in h:
+		var wz := LAND_NORTH + (float(py) + 0.5) / float(h) * span_z
+		if wz > 220.0:
+			continue
+		for px in w:
+			var wx := -LAND_HALF_X + (float(px) + 0.5) / float(w) * span_x
+			var p := Vector2(wx, wz)
+			var depth := 0.0
+			var dm := _polyline_distance(p, r_main)
+			if dm <= RIVER_MAIN_HALF + 8.0:
+				depth = maxf(depth, clampf(1.0 - dm / RIVER_MAIN_HALF, 0.0, 1.0))
+			var db := _polyline_distance(p, r_branch)
+			if db <= RIVER_BRANCH_HALF + 8.0:
+				depth = maxf(depth, clampf(1.0 - db / RIVER_BRANCH_HALF, 0.0, 1.0))
+			var dl := ((p - LAKE_CENTER) / Vector2(LAKE_RX * 0.58, LAKE_RZ * 0.54)).length()
+			if dl <= 1.05:
+				depth = maxf(depth, clampf(1.0 - dl, 0.0, 1.0))
+			if depth > 0.0:
+				img.set_pixel(px, py, Color(depth, 0.0, 0.0, 1.0))
+	_water_depth_tex = ImageTexture.create_from_image(img)
+	return _water_depth_tex
 
 
 # ---------------------------------------------------------------------------
@@ -537,44 +835,111 @@ static func _road_segment(groups: Dictionary, key: String, a: Vector2, b: Vector
 	_quad(groups, key, a + n, b + n, b - n, a - n, y)
 
 
-## Paints one road polyline, turning river crossings into bridges and adding centre dashes.
+## Paints one road polyline, turning river crossings into continuous single-level Kenney bridges
+## with concrete parapets and 3D piers, and tiling curved arterials smoothly with Kenney road segments.
 static func _paint_road_polyline(groups: Dictionary, pts: PackedVector2Array, half: float,
-		with_dashes: bool) -> void:
-	var dash_clock := 0.0
+		with_dashes: bool, road_props: Dictionary[String, Array] = {}) -> void:
+	var bridge_pts := PackedVector2Array()
 	for i in range(pts.size() - 1):
 		var a := pts[i]
 		var b := pts[i + 1]
 		var mid := (a + b) * 0.5
 		if not _inside_land(mid, 2.0):
 			continue
-		if _in_river(mid):
-			_road_segment(groups, "bridge", a, b, half + 2.5, 0.0055)
-			# Bridge parapets.
-			var d := (b - a).normalized()
-			var n := Vector2(-d.y, d.x)
-			for side: float in [-1.0, 1.0]:
-				var off := n * (half + 3.4) * side
-				_road_segment(groups, "bridge_rail", a + off, b + off, 1.6, 0.0065)
+		var d := b - a
+		var seg_len := d.length()
+		if seg_len < 0.01:
 			continue
-		_road_segment(groups, "asphalt", a, b, half, 0.005)
+		var dir := d / seg_len
+		var yaw := _yaw_of(atan2(dir.y, dir.x))
+		if _in_river(mid):
+			if bridge_pts.is_empty():
+				bridge_pts.append(a)
+			bridge_pts.append(b)
+			continue
+		if not bridge_pts.is_empty():
+			_emit_kenney_bridge_span(groups, road_props, bridge_pts, half)
+			bridge_pts.clear()
+		_road_segment(groups, "asphalt", a, b, half * 0.92, 0.002)
 		_add_spawn(mid)
-		if with_dashes:
-			dash_clock += a.distance_to(b)
-			if dash_clock >= 16.0:
-				dash_clock = 0.0
-				var tangent := (b - a).normalized()
-				var normal := Vector2(-tangent.y, tangent.x)
-				_quad(groups, "marking", mid - tangent * 2.6 + normal * 0.45,
-						mid + tangent * 2.6 + normal * 0.45,
-						mid + tangent * 2.6 - normal * 0.45,
-						mid - tangent * 2.6 - normal * 0.45, 0.007)
+		var road_w := half * 2.0
+		var road_basis := Basis(Vector3.UP, yaw).scaled_local(Vector3(seg_len * 1.08, 4.0, road_w))
+		var rlist: Array = road_props.get_or_add("roads/road-straight", [])
+		rlist.append(Transform3D(road_basis, Vector3(mid.x, 0.014, mid.y)))
+		if with_dashes and i % 3 == 0:
+			var normal := Vector2(-dir.y, dir.x)
+			_quad(groups, "marking", mid - dir * 2.6 + normal * 0.45,
+					mid + dir * 2.6 + normal * 0.45,
+					mid + dir * 2.6 - normal * 0.45,
+					mid - dir * 2.6 - normal * 0.45, 0.003)
+	if not bridge_pts.is_empty():
+		_emit_kenney_bridge_span(groups, road_props, bridge_pts, half)
+
+
+## Emits a single-level continuous bridge: Kenney `road-straight` asphalt/sidewalk deck aligned
+## along the bridge axis, concrete soffit + raised parapets, and 3D piers extending into the river.
+static func _emit_kenney_bridge_span(groups: Dictionary, road_props: Dictionary[String, Array],
+		bridge_pts: PackedVector2Array, half: float) -> void:
+	if bridge_pts.size() < 2:
+		return
+	var deck_half := half * 1.12
+	var road_w := half * 2.0
+	var deck_bot := -0.18
+	var pier_clock := 18.0
+	# Extend ends slightly onto both riverbanks so the bridge deck overlaps the roadbed cleanly.
+	var pts := PackedVector2Array(bridge_pts)
+	var d_start := (pts[1] - pts[0]).normalized()
+	var d_end := (pts[pts.size() - 1] - pts[pts.size() - 2]).normalized()
+	pts[0] -= d_start * 5.0
+	pts[pts.size() - 1] += d_end * 5.0
+	for i in range(pts.size() - 1):
+		var a := pts[i]
+		var b := pts[i + 1]
+		var d := b - a
+		var seg_len := d.length()
+		if seg_len < 0.05:
+			continue
+		var dir := d / seg_len
+		var n := Vector2(-dir.y, dir.x)
+		var mid := (a + b) * 0.5
+		var yaw := _yaw_of(atan2(dir.y, dir.x))
+		# Continuous single-level concrete deck soffit (no brown pad, no underpass road).
+		_road_segment(groups, "bridge", a, b, deck_half, BRIDGE_DECK_Y - 0.01)
+		# Continuous Kenney road-straight surface flush on the bridge deck.
+		var road_basis := Basis(Vector3.UP, yaw).scaled_local(Vector3(seg_len * 1.06, 4.0, road_w))
+		var rlist: Array = road_props.get_or_add("roads/road-straight", [])
+		rlist.append(Transform3D(road_basis, Vector3(mid.x, BRIDGE_DECK_Y - 0.02, mid.y)))
+		# Solid concrete outer parapet walls and deck fascia sides.
+		for side: float in [-1.0, 1.0]:
+			var inner_r := deck_half - 1.1
+			var outer_r := deck_half + 0.15
+			var center_r := (inner_r + outer_r) * 0.5 * side
+			_road_segment(groups, "bridge_rail", a + n * center_r, b + n * center_r, 0.62, BRIDGE_RAIL_Y)
+			var ai := Vector3(a.x + n.x * inner_r * side, BRIDGE_DECK_Y, a.y + n.y * inner_r * side)
+			var bi := Vector3(b.x + n.x * inner_r * side, BRIDGE_DECK_Y, b.y + n.y * inner_r * side)
+			var a_top_i := Vector3(ai.x, BRIDGE_RAIL_Y, ai.z)
+			var b_top_i := Vector3(bi.x, BRIDGE_RAIL_Y, bi.z)
+			var a_bot_o := Vector3(a.x + n.x * outer_r * side, deck_bot, a.y + n.y * outer_r * side)
+			var b_bot_o := Vector3(b.x + n.x * outer_r * side, deck_bot, b.y + n.y * outer_r * side)
+			var a_top_o := Vector3(a_bot_o.x, BRIDGE_RAIL_Y, a_bot_o.z)
+			var b_top_o := Vector3(b_bot_o.x, BRIDGE_RAIL_Y, b_bot_o.z)
+			_quad3(groups, "bridge_rail", ai, bi, b_top_i, a_top_i)
+			_quad3(groups, "bridge_rail", a_bot_o, b_bot_o, b_top_o, a_top_o)
+		pier_clock += seg_len
+		if pier_clock >= 38.0 and i > 0 and i < bridge_pts.size() - 2:
+			pier_clock = 0.0
+			var pier_w := maxf(half * 1.9, 18.0)
+			var pier_h := (BRIDGE_DECK_Y - 0.04 - SEAWALL_BOTTOM_Y) / 0.5
+			var pier_basis := Basis(Vector3.UP, yaw).scaled_local(Vector3(pier_w, pier_h, pier_w))
+			var list: Array = road_props.get_or_add("roads/bridge-pillar-wide", [])
+			list.append(Transform3D(pier_basis, Vector3(mid.x, SEAWALL_BOTTOM_Y, mid.y)))
 
 
 static func _build_arterials(groups: Dictionary, east: PackedVector2Array,
 		west: PackedVector2Array, lamps: Array[Transform3D],
-		cars: Dictionary[String, Array]) -> void:
-	_paint_road_polyline(groups, east, ARTERIAL_HALF, true)
-	_paint_road_polyline(groups, west, ARTERIAL_HALF, true)
+		cars: Dictionary[String, Array], road_props: Dictionary[String, Array]) -> void:
+	_paint_road_polyline(groups, east, ARTERIAL_HALF, true, road_props)
+	_paint_road_polyline(groups, west, ARTERIAL_HALF, true, road_props)
 	for pair: Array in [[east, 9], [west, 13]]:
 		var pts: PackedVector2Array = pair[0]
 		var stride: int = pair[1]
@@ -589,8 +954,17 @@ static func _build_arterials(groups: Dictionary, east: PackedVector2Array,
 				var at := p + normal * (ARTERIAL_HALF + 9.0) * side
 				if not _inside_land(at, 8.0) or _in_river(at):
 					continue
-				lamps.append(Transform3D(Basis(Vector3.UP, yaw + PI * 0.5 * side),
-						Vector3(at.x, 0.0, at.y)))
+				if posmod(i, stride * 2) == 0 and side > 0.0:
+					var dlist: Array = road_props.get_or_add("roads/light-curved-double", [])
+					dlist.append(Transform3D(Basis(Vector3.UP, yaw + PI * 0.5).scaled(Vector3.ONE * KIT_SCALE_LIGHT),
+							Vector3(at.x, 0.0, at.y)))
+				else:
+					lamps.append(Transform3D(Basis(Vector3.UP, yaw + PI * 0.5 * side),
+							Vector3(at.x, 0.0, at.y)))
+			if posmod(i, stride * 4) == 0 and _inside_land(p, 40.0) and not _near_river(p, 30.0):
+				var gantry_list: Array = road_props.get_or_add("roads/sign-highway-wide", [])
+				var gantry_basis := Basis(Vector3.UP, yaw).scaled_local(Vector3(24.0, 18.0, ARTERIAL_HALF * 2.1))
+				gantry_list.append(Transform3D(gantry_basis, Vector3(p.x, 0.0, p.y)))
 			if posmod(i, stride * 3) == 0 and _inside_land(p, 30.0):
 				var model: String = PARKED_CARS[posmod(i * 7 + int(p.x), PARKED_CARS.size())]
 				var lane := p + normal * (ARTERIAL_HALF - 4.0)
@@ -601,17 +975,19 @@ static func _build_arterials(groups: Dictionary, east: PackedVector2Array,
 
 
 ## A short local street crossing the main river on the second blueprint bridge.
-static func _build_bridges(groups: Dictionary, cars: Dictionary[String, Array]) -> void:
+static func _build_bridges(groups: Dictionary, cars: Dictionary[String, Array],
+		road_props: Dictionary[String, Array]) -> void:
 	var a := bp(286, 286)
 	var b := bp(314, 330)
 	var d := (b - a).normalized()
 	var pts := PackedVector2Array()
 	for i in range(-32, 33):
 		pts.append(a + d * (float(i) * 9.0))
-	_paint_road_polyline(groups, pts, LOCAL_HALF, false)
-	# Stone abutments at both ends of the local crossing.
+	_paint_road_polyline(groups, pts, LOCAL_HALF, false, road_props)
+	# Stone abutments at both ends of the local crossing (kept outside the water).
 	for point: Vector2 in [a, b]:
-		_rect(groups, "shore", point, Vector2(34.0, 26.0), _yaw_of(atan2(d.y, d.x)), 0.008)
+		if not _in_river(point):
+			_rect(groups, "shore", point, Vector2(34.0, 26.0), _yaw_of(atan2(d.y, d.x)), SEAWALL_TOP_Y + 0.02)
 
 
 # ---------------------------------------------------------------------------
@@ -620,17 +996,18 @@ static func _build_bridges(groups: Dictionary, cars: Dictionary[String, Array]) 
 
 static func _build_districts(groups: Dictionary, targets: Node3D, scenery: Node3D,
 		rng: RandomNumberGenerator, trees: Array[Transform3D], tree_scales: Array[float],
-		lamps: Array[Transform3D], cars: Dictionary[String, Array]) -> void:
+		lamps: Array[Transform3D], cars: Dictionary[String, Array],
+		road_props: Dictionary[String, Array]) -> void:
 	var z := zones()
 	# Each district owns an axis-aligned grid; the CBD owns the rotated one.
 	# origin = the north-west corner of the first block cell.
 	_axis_district(groups, targets, scenery, rng, "residential", Vector2(-709.0, -2127.0),
-			z["nw"], 86.0, 14.0, trees, tree_scales, lamps, cars)
+			z["nw"], 86.0, 14.0, trees, tree_scales, lamps, cars, road_props)
 	_axis_district(groups, targets, scenery, rng, "campus", Vector2(-709.0, -2127.0),
-			z["ne"], 96.0, 16.0, trees, tree_scales, lamps, cars)
+			z["ne"], 96.0, 16.0, trees, tree_scales, lamps, cars, road_props)
 	_axis_district(groups, targets, scenery, rng, "mixed", Vector2(-709.0, -2127.0),
-			z["sw"], 92.0, 16.0, trees, tree_scales, lamps, cars)
-	_cbd_district(groups, targets, scenery, rng, trees, tree_scales, lamps, cars)
+			z["sw"], 92.0, 16.0, trees, tree_scales, lamps, cars, road_props)
+	_cbd_district(groups, targets, scenery, rng, trees, tree_scales, lamps, cars, road_props)
 	# The stadium sits in a green ring; its white apron is painted with the other landmarks.
 	_poly_pad(groups, "grass", _disc_poly(STADIUM_CENTER, STADIUM_PLAZA + 26.0), -0.05)
 
@@ -639,22 +1016,14 @@ static func _build_districts(groups: Dictionary, targets: Node3D, scenery: Node3
 static func _axis_district(groups: Dictionary, targets: Node3D, scenery: Node3D,
 		rng: RandomNumberGenerator, zone: String, origin: Vector2, poly: PackedVector2Array,
 		pitch: float, street: float, trees: Array[Transform3D],
-		tree_scales: Array[float], lamps: Array[Transform3D], cars: Dictionary[String, Array]) -> void:
+		tree_scales: Array[float], lamps: Array[Transform3D], cars: Dictionary[String, Array],
+		road_props: Dictionary[String, Array]) -> void:
 	var district_mask := func(p: Vector2) -> bool:
 		return _poly_contains(poly, p) and not in_cbd(p)
 	var cols := int(ceil((LAND_HALF_X * 2.0) / pitch))
 	var rows := int(ceil((LAND_SOUTH - LAND_NORTH) / pitch))
-	# Street lines first, so buildings can never sit on top of one.
-	for i in cols + 1:
-		var x := origin.x + float(i) * pitch
-		var start := Vector2(x, origin.y - pitch * 0.5)
-		_walk_street(groups, "asphalt", start, Vector2.DOWN, float(rows + 1) * pitch,
-				street * 0.5, district_mask, lamps, cars, rng)
-	for j in rows + 1:
-		var y := origin.y + float(j) * pitch
-		var start := Vector2(origin.x - pitch * 0.5, y)
-		_walk_street(groups, "asphalt", start, Vector2.RIGHT, float(cols + 1) * pitch,
-				street * 0.5, district_mask, lamps, cars, rng)
+	_emit_grid_roads(groups, road_props, origin, Vector2.RIGHT, Vector2.DOWN,
+			cols, rows, pitch, street, 0.0, district_mask, lamps, cars, rng)
 	for j in rows:
 		for i in cols:
 			var center := origin + Vector2((float(i) + 0.5) * pitch, (float(j) + 0.5) * pitch)
@@ -670,7 +1039,8 @@ static func _axis_district(groups: Dictionary, targets: Node3D, scenery: Node3D,
 ## The compact 24-degree CBD: four towers per block, butting into the outer grids.
 static func _cbd_district(groups: Dictionary, targets: Node3D, scenery: Node3D,
 		rng: RandomNumberGenerator, trees: Array[Transform3D], tree_scales: Array[float],
-		lamps: Array[Transform3D], cars: Dictionary[String, Array]) -> void:
+		lamps: Array[Transform3D], cars: Dictionary[String, Array],
+		road_props: Dictionary[String, Array]) -> void:
 	var pitch := 96.0
 	var street := 16.0
 	var cols := int((CBD_HALF.x * 2.0) / pitch) + 1
@@ -680,14 +1050,19 @@ static func _cbd_district(groups: Dictionary, targets: Node3D, scenery: Node3D,
 	var basis_z := _rot2(Vector2.DOWN, CBD_ROT)
 	var cbd_mask := func(p: Vector2) -> bool:
 		return in_cbd(p) and _inside_land(p, 4.0)
-	for i in cols + 1:
-		var start := origin + basis_x * (float(i) * pitch - pitch * 0.5)
-		_walk_street(groups, "asphalt", start, basis_z, float(rows + 1) * pitch,
-				street * 0.5, cbd_mask, lamps, cars, rng)
-	for j in rows + 1:
-		var start := origin + basis_z * (float(j) * pitch - pitch * 0.5)
-		_walk_street(groups, "asphalt", start, basis_x, float(cols + 1) * pitch,
-				street * 0.5, cbd_mask, lamps, cars, rng)
+	_emit_grid_roads(groups, road_props, origin, basis_x, basis_z,
+			cols, rows, pitch, street, _yaw_of(CBD_ROT), cbd_mask, lamps, cars, rng)
+	var cbd_yaw := _yaw_of(CBD_ROT)
+	for j in range(1, rows):
+		for i in range(1, cols):
+			if (i + j) % 2 != 0:
+				continue
+			var corner := origin + basis_x * (float(i) * pitch + street * 0.52) \
+					+ basis_z * (float(j) * pitch + street * 0.52)
+			if cbd_mask.call(corner) and not _in_river(corner) and not _near_arterial(corner, 2.0) and not CORE_POCKET.grow(10.0).has_point(corner):
+				var tlist: Array = road_props.get_or_add("roads/traffic-light", [])
+				tlist.append(Transform3D(Basis(Vector3.UP, cbd_yaw).scaled_local(Vector3.ONE * KIT_SCALE_LIGHT),
+						Vector3(corner.x, 0.0, corner.y)))
 	for j in rows:
 		for i in cols:
 			var center := origin + basis_x * ((float(i) + 0.5) * pitch) \
@@ -698,60 +1073,121 @@ static func _cbd_district(groups: Dictionary, targets: Node3D, scenery: Node3D,
 				continue
 			if _pocket_park(groups, center, i, j, "cbd", scenery, rng, trees, tree_scales):
 				continue
-			_fill_block(targets, "cbd", center, pitch - street, CBD_ROT, rng)
+			var landmark_h := _cbd_landmark_height(i, j)
+			_fill_block(targets, "cbd", center, pitch - street, CBD_ROT, rng, landmark_h)
 
 
-## Walks one street line and paints the runs that stay inside the district.
-static func _walk_street(groups: Dictionary, key: String, start: Vector2, dir: Vector2,
-		length: float, half: float, mask: Callable, lamps: Array[Transform3D],
-		cars: Dictionary[String, Array], rng: RandomNumberGenerator) -> void:
-	var step := 8.0
+static func _cbd_landmark_height(i: int, j: int) -> float:
+	match Vector2i(i, j):
+		Vector2i(4, 3): return 375.0
+		Vector2i(5, 4): return 340.0
+		Vector2i(3, 5): return 318.0
+		Vector2i(5, 6): return 298.0
+		Vector2i(2, 2): return 286.0
+		_: return 0.0
+
+
+static func _street_point_ok(p: Vector2, mask: Callable) -> bool:
+	return _inside_land(p, 3.0) and not _in_river(p) \
+			and not _near_arterial(p, -0.5) \
+			and not _in_stadium(p, 10.0) and not _in_convention(p, 8.0) \
+			and not _in_lake(p, 8.0) and not CORE_POCKET.grow(8.0).has_point(p) \
+			and not _poly_contains(zones()["se_green"], p) \
+			and bool(mask.call(p))
+
+
+## Emits flush non-overlapping Kenney `road-crossroad-line` intersections and block-edge
+## `road-straight`/`road-crossing` spans, clipped cleanly before arterials, riverbanks and lots.
+static func _emit_grid_roads(groups: Dictionary, road_props: Dictionary[String, Array],
+		origin: Vector2, basis_x: Vector2, basis_z: Vector2, cols: int, rows: int,
+		pitch: float, street: float, grid_yaw: float, mask: Callable,
+		lamps: Array[Transform3D], cars: Dictionary[String, Array],
+		rng: RandomNumberGenerator) -> void:
+	var cross_basis := Basis(Vector3.UP, grid_yaw).scaled_local(Vector3(street, 4.0, street))
+	var cross_list: Array = road_props.get_or_add("roads/road-crossroad-line", [])
+	for j in rows + 1:
+		for i in cols + 1:
+			var node_p := origin + basis_x * (float(i) * pitch) + basis_z * (float(j) * pitch)
+			if _street_point_ok(node_p, mask):
+				cross_list.append(Transform3D(cross_basis, Vector3(node_p.x, 0.006, node_p.y)))
+			if i < cols:
+				var next_x := node_p + basis_x * pitch
+				_emit_block_street_edge(groups, road_props, node_p, next_x, basis_x,
+						street, mask, lamps, cars, rng)
+			if j < rows:
+				var next_z := node_p + basis_z * pitch
+				_emit_block_street_edge(groups, road_props, node_p, next_z, basis_z,
+						street, mask, lamps, cars, rng)
+
+
+static func _emit_block_street_edge(groups: Dictionary, road_props: Dictionary[String, Array],
+		p0: Vector2, p1: Vector2, dir: Vector2, street: float, mask: Callable,
+		lamps: Array[Transform3D], cars: Dictionary[String, Array],
+		rng: RandomNumberGenerator) -> void:
+	var half_s := street * 0.5
+	var start := p0 + dir * half_s
+	var end := p1 - dir * half_s
+	var span := start.distance_to(end)
+	if span < 4.0:
+		return
+	var step := 4.0
 	var run := PackedVector2Array()
-	var travelled := 0.0
-	while travelled <= length + 0.001:
-		var p := start + dir * travelled
-		var ok: bool = _inside_land(p, 3.0) and not _in_river(p) \
-				and not _in_stadium(p, 10.0) and not _in_convention(p, 8.0) \
-				and not _in_lake(p, 8.0) and not CORE_POCKET.grow(8.0).has_point(p) \
-				and not _poly_contains(zones()["se_green"], p) \
-				and bool(mask.call(p))
-		if ok:
+	var d := 0.0
+	while d <= span + 0.001:
+		var p := start + dir * minf(d, span)
+		if _street_point_ok(p, mask):
 			run.append(p)
 		else:
-			_flush_street_run(groups, key, run, half, lamps, cars, rng)
+			_flush_street_run(groups, "asphalt", run, half_s, lamps, cars, rng, road_props, street)
 			run = PackedVector2Array()
-		travelled += step
-	_flush_street_run(groups, key, run, half, lamps, cars, rng)
+		d += step
+	_flush_street_run(groups, "asphalt", run, half_s, lamps, cars, rng, road_props, street)
 
 
 static func _flush_street_run(groups: Dictionary, key: String, run: PackedVector2Array,
 		half: float, lamps: Array[Transform3D], cars: Dictionary[String, Array],
-		rng: RandomNumberGenerator) -> void:
+		rng: RandomNumberGenerator, road_props: Dictionary[String, Array] = {},
+		street_w := 16.0) -> void:
 	if run.size() < 2:
 		return
-	_ribbon(groups, key, run, half, 0.004 if key == "asphalt" else 0.0045)
-	for i in range(0, run.size(), 3):
+	var a := run[0]
+	var b := run[run.size() - 1]
+	var total := a.distance_to(b)
+	if total < 2.0:
+		return
+	var dir := (b - a) / total
+	var yaw := _yaw_of(atan2(dir.y, dir.x))
+	# Thin dark backing strip beneath edge tolerances (below Kenney tiles so zero Z-fighting).
+	_road_segment(groups, key, a, b, half * 0.78, 0.001)
+	var chunks := maxi(1, int(round(total / 26.0)))
+	var chunk_len := total / float(chunks)
+	for c in chunks:
+		var ca := a + dir * (float(c) * chunk_len)
+		var cb := a + dir * (float(c + 1) * chunk_len)
+		var mid := (ca + cb) * 0.5
+		var use_cross := (chunks >= 3 and c == 0 and in_cbd(mid))
+		var spec := "roads/road-crossing" if use_cross else "roads/road-straight"
+		var rlist: Array = road_props.get_or_add(spec, [])
+		var tile_basis := Basis(Vector3.UP, yaw).scaled_local(Vector3(chunk_len, 4.0, street_w))
+		rlist.append(Transform3D(tile_basis, Vector3(mid.x, 0.006, mid.y)))
+	for i in range(0, run.size(), 4):
 		_add_spawn(run[i])
-	if run.size() >= 9 and rng.randf() < 0.42:
-		var at := run[run.size() / 2]
-		var dir := (run[run.size() - 1] - run[0]).normalized()
+	if total >= 40.0 and rng.randf() < 0.42:
+		var at := (a + b) * 0.5
 		var normal := Vector2(-dir.y, dir.x)
-		var yaw := _yaw_of(atan2(dir.y, dir.x))
 		var side := -1.0 if rng.randf() < 0.5 else 1.0
-		var lamp_at := at + normal * (half + 3.2) * side
+		var lamp_at := at + normal * (half + 2.8) * side
 		if _inside_land(lamp_at, 5.0):
 			lamps.append(Transform3D(Basis(Vector3.UP, yaw + PI * 0.5 * side),
 					Vector3(lamp_at.x, 0.0, lamp_at.y)))
-	if run.size() >= 11 and rng.randf() < 0.16:
-		var at := run[run.size() / 3]
-		var dir := (run[run.size() - 1] - run[0]).normalized()
+	if total >= 44.0 and rng.randf() < 0.16:
+		var at := a.lerp(b, 0.35)
 		var normal := Vector2(-dir.y, dir.x)
-		var yaw := _yaw_of(atan2(dir.y, dir.x))
 		var model: String = PARKED_CARS[posmod(int(at.x + at.y * 3.0), PARKED_CARS.size())]
-		var lane := at + normal * (half - 2.0) * (1.0 if (run[0].x + run[0].y) > 0.0 else -1.0)
+		var lane := at + normal * (half - 2.2) * (1.0 if (a.x + a.y) > 0.0 else -1.0)
 		var group: Array = cars.get_or_add(model, [])
-		var pose := Transform3D(Basis(Vector3.UP, yaw), Vector3(lane.x, 0.03, lane.y))
-		pose.basis = pose.basis.scaled(Vector3.ONE * KIT_SCALE_CAR)
+		var pose := Transform3D(Basis(Vector3.UP, yaw), Vector3(lane.x, 0.05, lane.y))
+		pose.basis = pose.basis.scaled_local(Vector3.ONE * KIT_SCALE_CAR)
 		group.append(pose)
 
 
@@ -761,10 +1197,9 @@ static func _block_allowed(center: Vector2, radius: float, zone: String) -> bool
 		return false
 	if CORE_POCKET.has_point(center) or CORE_POCKET.grow(10.0).has_point(center):
 		return false
-	# Only blocks whose lots could actually reach the river park belt are dropped; the
-	# belt itself is painted above the base sheets, so a block centre just outside it is
-	# still fine.
-	if _near_river(center, GREEN_BELT + radius * 0.6 + 4.0):
+	# Only drop whole blocks that sit well inside the river park belt; per-lot filtering
+	# inside `_fill_block` keeps buildings hugging the green edge with minimal grey gap.
+	if _near_river(center, GREEN_BELT - 16.0):
 		return false
 	if _in_stadium(center, 24.0) or _in_convention(center, 18.0) or _in_lake(center, 12.0):
 		return false
@@ -785,20 +1220,18 @@ static func _pocket_park(groups: Dictionary, center: Vector2, i: int, j: int, zo
 	var hash := posmod(i * 7 + j * 11 + zone.hash(), 9)
 	if hash != 0:
 		return false
-	var radius := 24.0 + rng.randf_range(0.0, 8.0)
-	if _near_arterial(center) or not _inside_land(center, radius + 6.0):
+	var radius := 21.0 + rng.randf_range(0.0, 5.0)
+	if _near_arterial(center) or _near_river(center, GREEN_BELT - 12.0) or not _inside_land(center, radius + 6.0):
 		return false
-	# Two overlapping organic lobes read as a designed pocket, not a perfect disc.
+	# Two overlapping organic lobes stay strictly inside the block perimeter.
 	_poly_pad(groups, "grass", _disc_poly(center, radius), -0.038)
-	_poly_pad(groups, "grass", _disc_poly(center + Vector2(radius * 0.55, -radius * 0.35),
-			radius * 0.62), -0.038)
-	_rect(groups, "plaza", center, Vector2(radius * 0.9, 4.0), rng.randf_range(0.0, TAU), -0.032)
-	for k in 8:
-		var angle := TAU * float(k) / 6.0 + rng.randf_range(-0.3, 0.3)
-		var at := center + Vector2(cos(angle), sin(angle)) * radius * rng.randf_range(0.45, 0.85)
-		trees.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)),
-				Vector3(at.x, 0.02, at.y)))
-		tree_scales.append(rng.randf_range(0.75, 1.15))
+	_poly_pad(groups, "grass", _disc_poly(center + Vector2(radius * 0.45, -radius * 0.28),
+			radius * 0.58), -0.038)
+	_rect(groups, "plaza", center, Vector2(radius * 0.85, 4.0), rng.randf_range(0.0, TAU), -0.032)
+	for g in 4:
+		var angle := TAU * float(g) / 4.0 + rng.randf_range(-0.4, 0.4)
+		var grove_at := center + Vector2(cos(angle), sin(angle)) * radius * rng.randf_range(0.35, 0.68)
+		_add_tree_clump(rng, trees, tree_scales, grove_at, 4, 6.5)
 	# A bench keeps a little individual scenery in the district.
 	var bench := _make_box(Vector3(4.2, 0.9, 1.2), Vector3(center.x, 0.45, center.y - radius * 0.4),
 			_mats["concrete_warm"], false)
@@ -808,7 +1241,7 @@ static func _pocket_park(groups: Dictionary, center: Vector2, i: int, j: int, zo
 
 ## Fills one block with a tightly packed lot grid.
 static func _fill_block(targets: Node3D, zone: String, center: Vector2, usable: float,
-		rot: float, rng: RandomNumberGenerator) -> void:
+		rot: float, rng: RandomNumberGenerator, landmark_height := 0.0) -> void:
 	var cols := RESIDENTIAL_COLS
 	var rows := RESIDENTIAL_ROWS
 	var gap := RESIDENTIAL_GAP
@@ -835,19 +1268,18 @@ static func _fill_block(targets: Node3D, zone: String, center: Vector2, usable: 
 			rows = CBD_ROWS
 			gap = CBD_GAP
 			kits = CBD_TOWERS
-			min_h = 90.0
-			max_h = 210.0
+			min_h = 85.0
+			max_h = 235.0
 	var cell := usable / float(cols)
 	var cell_z := usable / float(rows)
-	var basis_x := _rot2(Vector2.RIGHT, rot)
-	var basis_z := _rot2(Vector2.DOWN, rot)
+	var landmark_placed := false
 	for r in rows:
 		for c in cols:
 			var local := Vector2((float(c) + 0.5 - float(cols) * 0.5) * cell,
 					(float(r) + 0.5 - float(rows) * 0.5) * cell_z)
 			var at := center + _rot2(local, rot) + Vector2(rng.randf_range(-1.2, 1.2),
 					rng.randf_range(-1.2, 1.2))
-			if _near_arterial(at):
+			if _near_arterial(at) or _near_river(at, GREEN_BELT + 6.0):
 				continue
 			if not _inside_land(at, 10.0):
 				continue
@@ -863,15 +1295,20 @@ static func _fill_block(targets: Node3D, zone: String, center: Vector2, usable: 
 			if zone == "cbd":
 				width = cell - gap
 			var height := rng.randf_range(min_h, max_h)
-			if zone == "cbd":
-				# Tallest towers near the middle of the cluster, shorter toward the seams.
-				var radial := at.distance_to(CBD_CENTER) / maxf(CBD_HALF.x, CBD_HALF.y)
-				height = lerpf(210.0, 95.0, clampf(radial * 1.4, 0.0, 1.0))
-				height *= rng.randf_range(0.82, 1.12)
 			var spec: String = kits[posmod(rng.randi(), kits.size())]
-			if zone == "cbd" and rng.randf() < 0.28:
-				spec = CBD_PODIUMS[posmod(rng.randi(), CBD_PODIUMS.size())]
-				height = rng.randf_range(18.0, 40.0)
+			if zone == "cbd":
+				if landmark_height > 0.0 and not landmark_placed:
+					landmark_placed = true
+					height = landmark_height
+					width *= 1.12
+				else:
+					# Varied skyline silhouette: high peaks in the middle, terraced shoulders toward edges.
+					var radial := at.distance_to(CBD_CENTER) / maxf(CBD_HALF.x, CBD_HALF.y)
+					height = lerpf(235.0, 82.0, clampf(radial * 1.35, 0.0, 1.0))
+					height *= rng.randf_range(0.68, 1.18)
+					if rng.randf() < 0.28:
+						spec = CBD_PODIUMS[posmod(rng.randi(), CBD_PODIUMS.size())]
+						height = rng.randf_range(18.0, 44.0)
 			var yaw := _yaw_of(rot) + (PI * 0.5 * float(rng.randi_range(0, 3)) if rng.randf() < 0.35 else 0.0)
 			var style := zone
 			var ruin: Color = RUIN_COLORS[posmod(int(at.x * 0.137 + at.y * 0.271), RUIN_COLORS.size())]
@@ -1060,9 +1497,26 @@ static func _build_convention_center(targets: Node3D, scenery: Node3D) -> void:
 # Green scatter: river banks, lake park, green corner, street trees
 # ---------------------------------------------------------------------------
 
+## Places a natural multi-tree canopy clump (one hero canopy + satellite trees) while strictly
+## excluding river water, seawalls, lakes and arterials.
+static func _add_tree_clump(rng: RandomNumberGenerator, trees: Array[Transform3D],
+		tree_scales: Array[float], center: Vector2, count: int, spread: float) -> void:
+	for k in count:
+		var offset := Vector2.ZERO if k == 0 else Vector2.from_angle(
+				TAU * float(k) / float(maxi(count - 1, 1)) + rng.randf_range(-0.45, 0.45)) \
+				* rng.randf_range(spread * 0.32, spread)
+		var at := center + offset
+		if not _tree_allowed(at):
+			continue
+		trees.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)),
+				Vector3(at.x, 0.02, at.y)))
+		var scale := rng.randf_range(1.18, 1.56) if k == 0 else rng.randf_range(0.74, 1.18)
+		tree_scales.append(scale)
+
+
 static func _build_green_scatter(rng: RandomNumberGenerator,
 		trees: Array[Transform3D], tree_scales: Array[float]) -> void:
-	# Both banks of both river arms.
+	# Dense clustered woodland groves along both river arms (safely back from the seawalls).
 	for pair: Array in [[river_main(), RIVER_MAIN_HALF], [river_branch(), RIVER_BRANCH_HALF]]:
 		var pts: PackedVector2Array = pair[0]
 		var half: float = pair[1]
@@ -1070,32 +1524,27 @@ static func _build_green_scatter(rng: RandomNumberGenerator,
 			var tangent := (pts[i + 1] - pts[i - 1]).normalized()
 			var normal := Vector2(-tangent.y, tangent.x)
 			for side: float in [-1.0, 1.0]:
-				for k in 3:
-					var offset := half + RIVER_STONE + rng.randf_range(16.0, GREEN_BELT - 6.0)
-					var at := pts[i] + normal * offset * side + tangent * rng.randf_range(-6.0, 6.0)
-					if not _inside_land(at, 8.0) or _near_arterial(at):
-						continue
-					trees.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)),
-							Vector3(at.x, 0.02, at.y)))
-					tree_scales.append(rng.randf_range(0.72, 1.28))
-	# Lake park ring and the south-east green corner.
-	for k in 84:
-		var angle := TAU * float(k) / 84.0 + rng.randf_range(-0.05, 0.05)
-		var radius := rng.randf_range(0.42, 0.98)
-		var at := LAKE_CENTER + Vector2(cos(angle) * LAKE_RX * radius, sin(angle) * LAKE_RZ * radius)
-		if _in_lake(at, -24.0):
-			continue
-		trees.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)),
-				Vector3(at.x, 0.02, at.y)))
-		tree_scales.append(rng.randf_range(0.72, 1.2))
+				for c in 2:
+					var offset := half + RIVER_STONE + rng.randf_range(14.0, GREEN_BELT - 8.0)
+					var center := pts[i] + normal * offset * side + tangent * rng.randf_range(-12.0, 12.0)
+					_add_tree_clump(rng, trees, tree_scales, center, rng.randi_range(3, 5), 8.5)
+	# Dense lake park woodland clumps encircling the oval lake.
+	for k in 68:
+		var angle := TAU * float(k) / 68.0 + rng.randf_range(-0.08, 0.08)
+		var radius := rng.randf_range(0.66, 0.96)
+		var center := LAKE_CENTER + Vector2(cos(angle) * LAKE_RX * radius, sin(angle) * LAKE_RZ * radius)
+		_add_tree_clump(rng, trees, tree_scales, center, rng.randi_range(3, 5), 9.0)
+	# South-east green corner groves.
 	var se: PackedVector2Array = zones()["se_green"]
-	for k in 90:
-		var at := Vector2(rng.randf_range(260.0, 700.0), rng.randf_range(320.0, 700.0))
-		if not _poly_contains(se, at):
+	var se_clumps := 0
+	for k in 450:
+		if se_clumps >= 58:
+			break
+		var center := Vector2(rng.randf_range(240.0, 700.0), rng.randf_range(290.0, 700.0))
+		if not _poly_contains(se, center) or not _tree_allowed(center):
 			continue
-		trees.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)),
-				Vector3(at.x, 0.02, at.y)))
-		tree_scales.append(rng.randf_range(0.75, 1.25))
+		_add_tree_clump(rng, trees, tree_scales, center, rng.randi_range(3, 5), 9.5)
+		se_clumps += 1
 	# Street trees along the two arterials.
 	for pts: PackedVector2Array in [_arterial_east(), _arterial_west()]:
 		for i in range(4, pts.size() - 4, 3):
@@ -1105,12 +1554,12 @@ static func _build_green_scatter(rng: RandomNumberGenerator,
 			var tangent := (pts[i + 1] - pts[i - 1]).normalized()
 			var normal := Vector2(-tangent.y, tangent.x)
 			for side: float in [-1.0, 1.0]:
-				var at := p + normal * (ARTERIAL_HALF + 7.0) * side
-				if not _inside_land(at, 8.0) or _in_river(at):
+				var at := p + normal * (ARTERIAL_HALF + 7.5) * side
+				if not _tree_allowed(at):
 					continue
 				trees.append(Transform3D(Basis(Vector3.UP, rng.randf_range(0.0, TAU)),
 						Vector3(at.x, 0.02, at.y)))
-				tree_scales.append(rng.randf_range(0.68, 0.95))
+				tree_scales.append(rng.randf_range(0.75, 1.08))
 
 
 # ---------------------------------------------------------------------------
@@ -1131,11 +1580,15 @@ static func _flush_groups(parent: Node3D, groups: Dictionary, micro_ground: bool
 		arrays[Mesh.ARRAY_INDEX] = indices
 		var mesh := ArrayMesh.new()
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-		var source: Material = _mats[key]
-		var detailed := key in ["urban", "residential", "campus", "mixed", "cbd", "grass",
-				"shore", "plaza", "white"]
-		mesh.surface_set_material(0, CityNightLights.shadowed_surface_material(
-				source, grain if (micro_ground and detailed) else null))
+		if key == "water":
+			var bounds := Vector4(-LAND_HALF_X, LAND_NORTH, LAND_HALF_X * 2.0, LAND_SOUTH - LAND_NORTH)
+			mesh.surface_set_material(0, CityNightLights.water_material(_water_depth_texture(), bounds))
+		else:
+			var source: Material = _mats[key]
+			var detailed := key in ["urban", "residential", "campus", "mixed", "cbd", "grass",
+					"shore", "seawall", "plaza", "white"]
+			mesh.surface_set_material(0, CityNightLights.shadowed_surface_material(
+					source, grain if (micro_ground and detailed) else null, key == "grass"))
 		var node := MeshInstance3D.new()
 		node.name = "Surface_%s" % key
 		node.mesh = mesh
@@ -1182,7 +1635,7 @@ static func _build_sandbox_frame(district: Node3D, half_width: float,
 			(inner_north + inner_south) * 0.5))
 	_append_box(st, we_size, Vector3(inner_x + rail_wx * 0.5, rail_cy,
 			(inner_north + inner_south) * 0.5))
-	var base_top := -0.42
+	var base_top := -1.45 if half_width > 20.0 else -0.42 * (half_width / 709.0)
 	if base_top > -base_depth + 0.02:
 		var plate_h := base_top + base_depth
 		_append_box(st, Vector3(inner_x * 2.0, plate_h, inner_z_span),
@@ -1315,6 +1768,7 @@ static func _build_kit_building(targets: Node3D, node_name: String, pos: Vector3
 	node.ruin_color = ruin_col
 	node.intact_scene = scene
 	node.kit_scale = magnification
+	node.kit_stretch_height = (style == "cbd" or slot.y > 70.0)
 	node.batched = true
 	targets.add_child(node)
 	return node
@@ -1352,15 +1806,18 @@ static func render_chunk(at: Vector3) -> Vector2i:
 
 
 static func _batch_mesh(parent: Node3D, mesh: Mesh, transforms: Array[Transform3D],
-		asset: String = "") -> void:
+		asset: String = "", colors: Array[Color] = []) -> void:
 	if transforms.is_empty():
 		return
 	var batch := MultiMesh.new()
 	batch.transform_format = MultiMesh.TRANSFORM_3D
+	batch.use_colors = not colors.is_empty()
 	batch.mesh = mesh
 	batch.instance_count = transforms.size()
 	for i in transforms.size():
 		batch.set_instance_transform(i, transforms[i])
+		if not colors.is_empty():
+			batch.set_instance_color(i, colors[i])
 	var instance := MultiMeshInstance3D.new()
 	instance.name = "Batch_%s" % asset.get_slice("/", -1).validate_node_name()
 	instance.multimesh = batch
@@ -1373,23 +1830,30 @@ static func _build_tree_multimesh(parent: Node3D, transforms: Array[Transform3D]
 		scales: Array[float]) -> void:
 	var large: Array[Transform3D] = []
 	var small: Array[Transform3D] = []
+	var large_cols: Array[Color] = []
+	var small_cols: Array[Color] = []
 	for i in transforms.size():
 		var pose := transforms[i]
 		var s: float = scales[i]
-		if s >= 1.08:
+		var tint := TREE_FOLIAGE_TINTS[posmod(int(absf(pose.origin.x) * 3.0 + absf(pose.origin.z) * 5.0) + i,
+				TREE_FOLIAGE_TINTS.size())]
+		if s >= 1.12:
 			large.append(Transform3D(pose.basis.scaled(Vector3.ONE * (s * KIT_SCALE_TREE)), pose.origin))
+			large_cols.append(tint)
 		else:
-			small.append(Transform3D(pose.basis.scaled(Vector3.ONE * (s * KIT_SCALE_TREE * 1.18)),
+			small.append(Transform3D(pose.basis.scaled(Vector3.ONE * (s * KIT_SCALE_TREE * 1.15)),
 					pose.origin))
-	for pair: Array in [[PARK_TREES[0], large], [PARK_TREES[1], small]]:
+			small_cols.append(tint)
+	for pair: Array in [[PARK_TREES[0], large, large_cols], [PARK_TREES[1], small, small_cols]]:
 		var spec: String = pair[0]
 		var poses: Array[Transform3D] = pair[1]
+		var cols: Array[Color] = pair[2]
 		if poses.is_empty():
 			continue
 		var mesh := _kit_merged_mesh(spec)
 		if mesh == null:
 			continue
-		_batch_mesh(parent, mesh, poses, spec)
+		_batch_mesh(parent, mesh, poses, spec, cols)
 		var node := parent.get_child(parent.get_child_count() - 1) as MultiMeshInstance3D
 		if node != null and mesh.get_surface_count() > 0:
 			node.material_override = CityNightLights.shadowed_surface_material(
@@ -1429,6 +1893,24 @@ static func _build_car_multimesh(parent: Node3D, cars: Dictionary[String, Array]
 			_batch_mesh(parent, mesh, poses, spec)
 
 
+static func _build_road_prop_multimesh(parent: Node3D, props: Dictionary[String, Array]) -> void:
+	for spec: String in props:
+		var poses: Array[Transform3D] = []
+		poses.assign(props[spec])
+		var mesh := _kit_merged_mesh(spec)
+		if mesh == null:
+			continue
+		_batch_mesh(parent, mesh, poses, spec)
+		var node := parent.get_child(parent.get_child_count() - 1) as MultiMeshInstance3D
+		if node != null and mesh.get_surface_count() > 0:
+			if spec.begins_with("roads/light-"):
+				node.material_override = CityNightLights.streetlamp_material(
+						mesh.surface_get_material(0))
+			else:
+				node.material_override = CityNightLights.shadowed_surface_material(
+						mesh.surface_get_material(0))
+
+
 # ---------------------------------------------------------------------------
 # Materials
 # ---------------------------------------------------------------------------
@@ -1460,15 +1942,16 @@ static func _ensure_materials() -> void:
 	_mats["cbd"] = _simple_mat(Color(0.73, 0.78, 0.85), 0.93, 0.0)
 	_mats["grass"] = _simple_mat(Color(0.63, 0.79, 0.56), 0.98, 0.0)
 	_mats["water"] = _simple_mat(Color(0.40, 0.64, 0.79), 0.18, 0.12)
-	_mats["shore"] = _simple_mat(Color(0.88, 0.86, 0.81), 0.9, 0.0)
+	_mats["shore"] = _simple_mat(Color(0.86, 0.84, 0.79), 0.88, 0.0)
+	_mats["seawall"] = _simple_mat(Color(0.62, 0.61, 0.58), 0.92, 0.0)
 	_mats["plaza"] = _simple_mat(Color(0.90, 0.89, 0.85), 0.9, 0.0)
 	_mats["white"] = _simple_mat(Color(0.90, 0.90, 0.87), 0.72, 0.0)
 
 	# Infrastructure.
 	_mats["asphalt"] = _simple_mat(Color(0.31, 0.33, 0.36), 0.95, 0.0)
 	_mats["marking"] = _simple_mat(Color(0.90, 0.87, 0.74), 0.8, 0.0)
-	_mats["bridge"] = _simple_mat(Color(0.74, 0.62, 0.44), 0.85, 0.0)
-	_mats["bridge_rail"] = _simple_mat(Color(0.86, 0.84, 0.79), 0.8, 0.0)
+	_mats["bridge"] = _simple_mat(Color(0.76, 0.76, 0.74), 0.88, 0.0)
+	_mats["bridge_rail"] = _simple_mat(Color(0.87, 0.86, 0.83), 0.82, 0.0)
 
 	# Solids.
 	_mats["concrete_light"] = _simple_mat(Color(0.82, 0.80, 0.75), 0.85, 0.0)

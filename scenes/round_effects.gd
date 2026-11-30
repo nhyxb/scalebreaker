@@ -1,8 +1,10 @@
 extends Node3D
 
+const DistrictExpansion := preload("res://scenes/district_expansion.gd")
 const TEAL := Color("#69fbd6")
 const AMBER := Color("#ffa64c")
 const DUST := Color("#c7a47d")
+const SPLASH := Color("#e4f5fb")
 const IMPACT_DRAW_DISTANCE := 175.0
 const FOOTPRINT_SHADER := preload("res://scenes/footprint.gdshader")
 const FOOTPRINT_CAPACITY := 72
@@ -10,7 +12,12 @@ const FOOTPRINT_LIFETIME := 12.0
 const FOOTPRINT_FADE := 4.5
 const FOOTPRINT_OPACITY := 0.78
 const MASK_CACHE_CAPACITY := 16
-const MASK_SIZE := Vector2i(48, 96)
+const MASK_SIZE := Vector2i(72, 144)
+const BOX_MARGIN := 1.45
+const PEBBLE_COUNT := 16
+const PEBBLE_COLORS: Array[Color] = [
+	Color("#776f64"), Color("#8e8579"), Color("#5b544c"), Color("#9c9284"),
+]
 const RIGHT_SOLE := [
 	Vector2(-0.72, -0.83), Vector2(-0.29, -1.0), Vector2(0.57, -0.90),
 	Vector2(1.0, -0.52), Vector2(0.88, -0.12), Vector2(0.66, 0.25),
@@ -20,11 +27,15 @@ const RIGHT_SOLE := [
 
 var _sit_warnings: Dictionary[int, Node3D] = {}
 var _footprint_root: Node3D
+var _pebble_root: Node3D
 var _footprint_mesh: BoxMesh
+var _pebble_mesh: ArrayMesh
+var _pebble_mat: StandardMaterial3D
 var _footprints: Array[Footprint] = []
 var _footprint_cursor := 0
 var _sole_masks: Dictionary[PackedVector2Array, ImageTexture] = {}
 var _dust_material: StandardMaterial3D
+var _splash_material: StandardMaterial3D
 var _dust_quad: QuadMesh
 var _rng := RandomNumberGenerator.new()
 
@@ -32,6 +43,7 @@ var _rng := RandomNumberGenerator.new()
 class Footprint:
 	var mesh: MeshInstance3D
 	var material: ShaderMaterial
+	var pebbles: MultiMeshInstance3D
 	var half_extents: Vector2
 	var outline: PackedVector2Array
 	var left: bool
@@ -51,19 +63,24 @@ func _physics_process(delta: float) -> void:
 		mark.age += delta
 		if mark.age >= FOOTPRINT_LIFETIME:
 			mark.mesh.hide()
+			mark.pebbles.hide()
 			continue
 		any_visible = true
 		if mark.age > FOOTPRINT_LIFETIME - FOOTPRINT_FADE:
 			mark.opacity = FOOTPRINT_OPACITY * (1.0 - smoothstep(
 					FOOTPRINT_LIFETIME - FOOTPRINT_FADE, FOOTPRINT_LIFETIME, mark.age))
 			mark.material.set_shader_parameter(&"opacity", mark.opacity)
+			var sink := maxf(mark.opacity / FOOTPRINT_OPACITY, 0.001)
+			mark.pebbles.scale = Vector3(1.0, sink, 1.0)
 	if not any_visible:
 		set_physics_process(false)
 
 
 func footfall_effect(center: Vector3, yaw: float, sole_half_extents: Vector2, left: bool,
 		height: float, is_player: bool, profile := PackedVector2Array()) -> void:
-	_stamp_footprint(center, yaw, sole_half_extents, left, profile)
+	var on_water := center.y <= 1.2 and DistrictExpansion.is_open_water(Vector2(center.x, center.z))
+	if not on_water:
+		_stamp_footprint(center, yaw, sole_half_extents, left, profile)
 	var audio := get_node_or_null("/root/HarborAudio")
 	if audio != null:
 		audio.call("play_giant_footfall", center, height, is_player)
@@ -73,7 +90,10 @@ func footfall_effect(center: Vector3, yaw: float, sole_half_extents: Vector2, le
 		var reach := IMPACT_DRAW_DISTANCE + maxf(sole_half_extents.x, sole_half_extents.y)
 		if Vector2(offset.x, offset.z).length_squared() > reach * reach:
 			return
-	_footfall_dust(center, yaw, sole_half_extents, height)
+	if on_water:
+		_water_splash(center, yaw, sole_half_extents, height)
+	else:
+		_footfall_dust(center, yaw, sole_half_extents, height)
 
 
 func footprint_debug() -> Array[Dictionary]:
@@ -98,8 +118,16 @@ func _stamp_footprint(center: Vector3, yaw: float, half_extents: Vector2, left: 
 		_footprint_root = Node3D.new()
 		_footprint_root.name = "Footprints"
 		add_child(_footprint_root)
+		_pebble_root = Node3D.new()
+		_pebble_root.name = "FootprintPebbles"
+		add_child(_pebble_root)
 		_footprint_mesh = BoxMesh.new()
 		_footprint_mesh.size = Vector3(2.0, 2.0, 2.0)
+		_pebble_mesh = _build_pebble_mesh()
+		_pebble_mat = StandardMaterial3D.new()
+		_pebble_mat.vertex_color_use_as_albedo = true
+		_pebble_mat.roughness = 0.94
+		_pebble_mat.metallic = 0.0
 	if _footprint_cursor == _footprints.size():
 		var slot := Footprint.new()
 		slot.mesh = MeshInstance3D.new()
@@ -112,12 +140,24 @@ func _stamp_footprint(center: Vector3, yaw: float, half_extents: Vector2, left: 
 		slot.material.render_priority = -10
 		slot.mesh.material_override = slot.material
 		_footprint_root.add_child(slot.mesh)
+		var pebble_mm := MultiMesh.new()
+		pebble_mm.transform_format = MultiMesh.TRANSFORM_3D
+		pebble_mm.use_colors = true
+		pebble_mm.mesh = _pebble_mesh
+		pebble_mm.instance_count = PEBBLE_COUNT
+		slot.pebbles = MultiMeshInstance3D.new()
+		slot.pebbles.name = "Pebbles%02d" % (_footprint_cursor + 1)
+		slot.pebbles.multimesh = pebble_mm
+		slot.pebbles.material_override = _pebble_mat
+		slot.pebbles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_pebble_root.add_child(slot.pebbles)
 		_footprints.append(slot)
 	var mark := _footprints[_footprint_cursor]
 	_footprint_cursor = (_footprint_cursor + 1) % FOOTPRINT_CAPACITY
 	var profile_height := clampf(0.28 + half_extents.length() * 0.035, 0.28, 0.95)
+	var box_ext := half_extents * BOX_MARGIN
 	mark.mesh.global_transform = Transform3D(
-			Basis(Vector3.UP, yaw).scaled_local(Vector3(half_extents.x, profile_height, half_extents.y)), center)
+			Basis(Vector3.UP, yaw).scaled_local(Vector3(box_ext.x, profile_height, box_ext.y)), center)
 	mark.half_extents = half_extents
 	mark.left = left
 	mark.outline = profile if profile.size() >= 3 else _fallback_sole(left)
@@ -126,8 +166,70 @@ func _stamp_footprint(center: Vector3, yaw: float, half_extents: Vector2, left: 
 	mark.material.set_shader_parameter(&"sole_mask", _sole_mask(mark.outline))
 	mark.material.set_shader_parameter(&"side", -1.0 if left else 1.0)
 	mark.material.set_shader_parameter(&"opacity", mark.opacity)
+	mark.material.set_shader_parameter(&"box_margin", BOX_MARGIN)
+	mark.material.set_shader_parameter(&"sun_dir", _current_sun_dir())
 	mark.mesh.show()
+	_place_rim_pebbles(mark, center, yaw, half_extents)
 	set_physics_process(true)
+
+
+func _current_sun_dir() -> Vector3:
+	var sun := get_tree().root.find_child("Sun", true, false) as DirectionalLight3D if get_tree() != null else null
+	if sun != null:
+		return sun.global_transform.basis.z.normalized()
+	return Vector3(-0.437, 0.669, 0.601)
+
+
+func _place_rim_pebbles(mark: Footprint, center: Vector3, yaw: float, half_extents: Vector2) -> void:
+	mark.pebbles.global_transform = Transform3D(Basis(Vector3.UP, yaw), center)
+	mark.pebbles.scale = Vector3.ONE
+	var mm := mark.pebbles.multimesh
+	var n := mark.outline.size()
+	var rock_unit := clampf(minf(half_extents.x, half_extents.y) * 0.13, 0.05, 1.25)
+	for i in PEBBLE_COUNT:
+		var t := float(i) / float(PEBBLE_COUNT) * float(n)
+		var idx0 := int(floorf(t)) % n
+		var idx1 := (idx0 + 1) % n
+		var pt := mark.outline[idx0].lerp(mark.outline[idx1], t - floorf(t))
+		var outward := pt.normalized() if pt.length_squared() > 0.0001 else Vector2.RIGHT
+		var push := _rng.randf_range(0.05, 0.24)
+		var local_xz := (pt + outward * push) * half_extents
+		var sx := rock_unit * _rng.randf_range(0.65, 1.45)
+		var sy := rock_unit * _rng.randf_range(0.38, 0.85)
+		var sz := rock_unit * _rng.randf_range(0.65, 1.35)
+		var b := Basis(Vector3.UP, _rng.randf_range(0.0, TAU)) \
+				* Basis(Vector3.RIGHT, _rng.randf_range(-0.35, 0.35)) \
+				* Basis.from_scale(Vector3(sx, sy, sz))
+		mm.set_instance_transform(i, Transform3D(b, Vector3(local_xz.x, sy * 0.28, local_xz.y)))
+		mm.set_instance_color(i, PEBBLE_COLORS[i % PEBBLE_COLORS.size()])
+	mark.pebbles.show()
+
+
+static func _build_pebble_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var top := Vector3(0.08, 0.62, -0.05)
+	var bot := Vector3(-0.04, -0.35, 0.04)
+	var ring: Array[Vector3] = [
+		Vector3(0.55, 0.05, 0.0),
+		Vector3(0.32, 0.14, 0.48),
+		Vector3(-0.28, 0.02, 0.52),
+		Vector3(-0.58, 0.10, -0.08),
+		Vector3(-0.24, 0.0, -0.52),
+		Vector3(0.36, 0.12, -0.44),
+	]
+	for i in ring.size():
+		var a := ring[i]
+		var b := ring[(i + 1) % ring.size()]
+		for tri: Array in [[a, b, top], [b, a, bot]]:
+			var v0: Vector3 = tri[0]
+			var v1: Vector3 = tri[1]
+			var v2: Vector3 = tri[2]
+			var nrm := (v1 - v0).cross(v2 - v0).normalized()
+			for v: Vector3 in [v0, v1, v2]:
+				st.set_normal(nrm)
+				st.add_vertex(v)
+	return st.commit()
 
 
 func _fallback_sole(left: bool) -> PackedVector2Array:
@@ -141,18 +243,93 @@ func _fallback_sole(left: bool) -> PackedVector2Array:
 func _sole_mask(outline: PackedVector2Array) -> ImageTexture:
 	if _sole_masks.has(outline):
 		return _sole_masks[outline]
-	var mask := Image.create_empty(MASK_SIZE.x, MASK_SIZE.y, false, Image.FORMAT_R8)
-	for y in MASK_SIZE.y:
-		for x in MASK_SIZE.x:
-			var point := (Vector2(x, y) + Vector2(0.5, 0.5)) * 2.0 / Vector2(MASK_SIZE) - Vector2.ONE
-			if Geometry2D.is_point_in_polygon(point, outline):
-				mask.set_pixel(x, y, Color.WHITE)
+	var w := MASK_SIZE.x
+	var h := MASK_SIZE.y
+	var sd_grid := PackedFloat32Array()
+	sd_grid.resize(w * h)
+	var heights := PackedFloat32Array()
+	heights.resize(w * h)
+	var n_pts := outline.size()
+	for y in h:
+		for x in w:
+			var point := ((Vector2(x, y) + Vector2(0.5, 0.5)) / Vector2(w, h) * 2.0 - Vector2.ONE) * BOX_MARGIN
+			var min_d_sq := INF
+			for i in n_pts:
+				var a := outline[i]
+				var b := outline[(i + 1) % n_pts]
+				var ab := b - a
+				var denom := ab.length_squared()
+				var t := clampf((point - a).dot(ab) / denom, 0.0, 1.0) if denom > 0.000001 else 0.0
+				min_d_sq = minf(min_d_sq, point.distance_squared_to(a + ab * t))
+			var d := sqrt(min_d_sq)
+			var inside := Geometry2D.is_point_in_polygon(point, outline)
+			var sd := -d if inside else d
+			sd_grid[y * w + x] = sd
+			# Height profile: -1.0 flat recessed floor, smooth bevel up to +0.38 displaced lip at sd=0.06, back to 0.0.
+			var z_val := 0.0
+			if sd < 0.02:
+				z_val = lerpf(-1.0, 0.38, smoothstep(-0.15, 0.02, sd))
+			elif sd < 0.24:
+				z_val = 0.38 * (1.0 - smoothstep(0.05, 0.24, sd))
+			heights[y * w + x] = z_val
+	var mask := Image.create_empty(w, h, false, Image.FORMAT_RGBA8)
+	var slope := 3.0
+	for y in h:
+		var ym := maxi(y - 1, 0)
+		var yp := mini(y + 1, h - 1)
+		for x in w:
+			var xm := maxi(x - 1, 0)
+			var xp := mini(x + 1, w - 1)
+			var dx := (heights[y * w + xp] - heights[y * w + xm]) * 0.5
+			var dy := (heights[yp * w + x] - heights[ym * w + x]) * 0.5
+			var nrm := Vector3(-dx * slope, 1.0, -dy * slope).normalized()
+			var sd := sd_grid[y * w + x]
+			var cavity := smoothstep(0.03, -0.13, sd)
+			var sd_enc := clampf(0.5 - sd * 0.9, 0.0, 1.0)
+			mask.set_pixel(x, y, Color(nrm.x * 0.5 + 0.5, nrm.z * 0.5 + 0.5, cavity, sd_enc))
 	mask.generate_mipmaps()
 	var mask_texture := ImageTexture.create_from_image(mask)
 	if _sole_masks.size() >= MASK_CACHE_CAPACITY:
 		_sole_masks.erase(_sole_masks.keys()[0])
 	_sole_masks[outline] = mask_texture
 	return mask_texture
+
+
+func _water_splash(center: Vector3, yaw: float, half_extents: Vector2, height: float) -> void:
+	if _dust_material == null:
+		_create_dust_material()
+	if _splash_material == null:
+		_splash_material = _dust_material.duplicate() as StandardMaterial3D
+		_splash_material.albedo_color = Color(SPLASH, 0.72)
+	var splash := Node3D.new()
+	splash.name = "WaterSplash"
+	add_child(splash)
+	splash.global_position = Vector3(center.x, DistrictExpansion.WATER_Y + 0.05, center.z)
+	splash.global_rotation.y = yaw
+	var base_r := maxf(half_extents.x, half_extents.y) * 0.95
+	var ring := _ring(splash, base_r, maxf(0.18, base_r * 0.10), Color(SPLASH, 0.78))
+	var ring_mat := ring.material_override as StandardMaterial3D
+	var tween := splash.create_tween().set_parallel().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+	tween.tween_property(ring, "scale", Vector3(2.4, 1.0, 2.4), 0.55).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.tween_property(ring_mat, "albedo_color:a", 0.0, 0.55)
+	var size := clampf(height * 0.042, 0.10, 7.5)
+	for i in 6:
+		var angle := float(i) * TAU / 6.0 + _rng.randf_range(-0.25, 0.25)
+		var direction := Vector3(cos(angle), 0.0, sin(angle))
+		var puff := MeshInstance3D.new()
+		puff.mesh = _dust_quad
+		puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		puff.material_override = _splash_material.duplicate()
+		puff.scale = Vector3(size * 0.85, size * _rng.randf_range(0.55, 0.95), 1.0)
+		puff.position = Vector3(direction.x * half_extents.x * 0.7, size * 0.2,
+				direction.z * half_extents.y * 0.7)
+		splash.add_child(puff)
+		var end := puff.position + direction * size * _rng.randf_range(0.9, 1.6) + Vector3.UP * size * _rng.randf_range(0.8, 1.5)
+		var lifetime := _rng.randf_range(0.42, 0.62)
+		tween.tween_property(puff, "position", end, lifetime).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tween.tween_property(puff, "scale", puff.scale * 1.9, lifetime)
+		tween.tween_property(puff.material_override, "albedo_color:a", 0.0, lifetime).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tween.chain().tween_callback(splash.queue_free)
 
 
 func _footfall_dust(center: Vector3, yaw: float, half_extents: Vector2, height: float) -> void:

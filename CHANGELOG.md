@@ -4,6 +4,47 @@
 
 ---
 
+## 2026-11-30（第三轮）— 动态近景半径、倒塌上限、立体脚印与河道/路网细化
+
+- **动态近景半径。** `scenes/district_batches.gd` 把固定的 `NEAR_RADIUS` 改成 `near_radius_for(camera_pos)`：基础下限 `MIN_NEAR_RADIUS = 280.0` m，相机高于 `NEAR_HEIGHT_KNEE = 35.0` m 后按 `NEAR_HEIGHT_SLOPE = 1.85` 线性抬升至上限 `MAX_NEAR_RADIUS = 680.0` m；`update_for_camera()` / `_refill()` 在平面移动或半径变化 ≥ 10%（`REFILL_RADIUS_RATIO = 0.10`）时重排近/远批次，并新增 `current_near_radius()` 查询当前半径。
+- **远景代理恢复套件轮廓与窗户。** `scenes/damageable.gd` 的 `batch_proxy()` 将 `cbd` / `mixed` / `campus` 恢复使用低细节代理；`_extract_spec_palette()` 读取各建筑墙面与屋顶主色，启用 `use_custom_data = true` 后经实例 `COLOR` 与 `INSTANCE_CUSTOM` 传给 `scenes/city_night_lights.gd` 的 `_get_far_shader()`，按昼夜绘制窗户网格替代纯白块。
+- **倒塌与近景解耦 + 并发上限。** `damageable.gd` 新增 `@export var kit_stretch_height := false` 解除高楼 137.9 m 高度夹断；`strike()` 不再绑定 `_batch_is_near()`，改为用 `collapse_visible_distance(camera)`（280–1,200 m）或 `_is_player_direct_hit()`（直接读取 `Giant/Collision` 胶囊高度，避免 Rust `HarborRound` 重入 `&mut self` borrow panic）判定；并发倒塌上限 `MAX_CONCURRENT_COLLAPSES = 10`，超出走简化碎屑与废墟，倒塌触发 `_spawn_collapse_fx()` 扬尘与碎块并在原地保留 `_batch_ruin(true)` 废墟。
+- **立体脚印与水花。** `scenes/round_effects.gd` 的 `_sole_mask()` 生成并缓存 `72×144` RGBA8 凹凸法线/凹陷/边界距离贴图（`BOX_MARGIN = 1.45`）；`scenes/footprint.gdshader` 加入受光凹陷法线、鞋纹斜面、边缘隆起与放射裂纹；新增 `FootprintPebbles`（72 槽位 × 16 颗碎石的 `MultiMeshInstance3D` 对象池）通过 `_place_rim_pebbles()` 零额外每帧分配放置碎石；在 `DistrictExpansion.is_open_water()` 区域跳过脚印贴花，改为 `_water_splash()` 水花。
+- **城市起伏、河道与树丛。** `scenes/district_expansion.gd` 为南段 CBD 增加 5 座 `286–375 m` 地标高楼；下沉 `Ground/Surface`（`y = -1.8`）与 `SandboxFrame` 底板（`base_top = -1.45`），构造圆滑 Y 字河道与 `SEAWALL_BOTTOM_Y = -0.95` 至 `SEAWALL_TOP_Y = 0.16` 立体驳岸护墙（`_on_bridge_corridor()` 桥位断开），河水 `WATER_Y = -0.68` 采用 `water_material()` / `_get_water_shader()` 实现双层法线波纹、岸浅心深渐变与菲涅耳天空反光；收窄河岸绿带（`GREEN_BELT = 96.0` + 逐地块裁河），通过 `_add_tree_clump()` 与 `_tree_allowed()` 生成聚团树木并严格避开河湖与安全岸距，地表启用 `grass_turf` 草地杂色。
+- **Kenney 路网与单层连续跨河桥。** 引入 12 个 Kenney `assets/kenney/roads/*.glb`（`road-straight`、`road-straight-barrier`、`road-crossroad-line`、`road-intersection-line`、`road-crossing`、`road-slant`、`road-slant-flat`、`bridge-pillar`、`bridge-pillar-wide`、`sign-highway-wide`、`traffic-light`、`light-curved-double`；移除带下穿路的 `road-bridge.glb`）；修复 CBD 街区偏移（`float(i) * pitch`）及旋转后 `.scaled()` → `.scaled_local()` 导致的斜切错位；改建单层混凝土连续桥面（`BRIDGE_DECK_Y = 0.20` + 护栏 + 桥墩 + `road-straight`），清理斜向干道与正交街区交叉处的叠放穿模。
+
+### 同口径几何对比（`scripts/district_stats.gd`，headless）
+
+| 指标 | 修改前（`8b18a0d` 基线实测） | 修改后（当前版本） |
+|---|---|---|
+| 场景节点 / 网格节点 / MultiMesh | `nodes=7456` / `mesh=104` / `mm=45` | `nodes=7583` / `mesh=105` / `mm=51` |
+| 实例数 / 材质面数 | `instances=3432` / `surfaces=153` | `instances=6930` / `surfaces=160` |
+| 全图三角面（`TOTAL tris`） | 399,936 | 995,424（`Batches` 419,664 + `BuildingBatches` 547,476） |
+| 可破坏目标 / 城市建筑（`targets` / `buildings`） | 2,425 / 2,411（`near=106, far=2305`） | 2,465 / 2,451（`near=107, far=2344`） |
+| 城市生成耗时（`build_ms`） | 1,685.2 ms | 2,458.9 ms |
+
+### 同口径 GPU 性能对比（`tests/giant_view_probe.gd`，隔离 Headless Sway + AMD `RADV RENOIR`，200 m 巨人视角）
+
+> 注：Android 口径为同机 `1600×720`、`MSAA=0` 的 `RADV RENOIR` 模拟输出，非真机手机硬件实测；`river` 视角为本轮新增河桥近景校验机位（修改前基线探针尚无该视角）。
+
+| 视角 | 桌面 `1280×720 MSAA=2`（前 → 后） | 桌面 Draw / Prims（后） | 安卓模拟 `1600×720 MSAA=0`（前 → 后） | 安卓模拟 Draw / Prims（后） |
+|---|---|---|---|---|
+| `overview` | 70.0 → 66.9 fps（worst 68.0 → 65.0） | 226 / 2,419,149 | 85.3 → 85.7 fps（worst 46.0 → 64.0） | 226 / 2,506,227 |
+| `feet_down` | 95.4 → 79.7 fps（worst 94.0 → 79.0） | 161 / 2,364,813 | 103.8 → 92.2 fps（worst 102.0 → 92.0） | 161 / 2,407,780 |
+| `stomp` | 91.3 → 76.5 fps（worst 88.0 → 75.0） | 245 / 2,712,605 | 51.0 → 97.9 fps（worst 51.0 → 96.0） | 245 / 2,713,083 |
+| `footprint` | 93.9 → 37.9 fps（worst 88.0 → 31.0） | 157 / 1,388,654 | 85.8 → 19.0 fps（worst 64.0 → 19.0） | 157 / 1,388,654 |
+| `river` | — → 82.0 fps（worst 74.0） | 165 / 1,143,944 | — → 108.1 fps（worst 101.0） | 165 / 1,143,944 |
+
+- `overview` 批次实测：`near_radius=680.0 m`，`near_live=558`、`far_live=1893`、`refills=3`、`refill_us=17480`（基线为 `near_live=107`、`far_live=2303`、`refills=7`、`refill_us=29894`）。
+- 视觉截图已在隔离 Headless Sway（`RADV RENOIR`）完成 5 张桌面视角（`overview`、`feet_down`、`stomp`、`footprint`、`river`）检视；`footprint` 近距离贴花特写因全屏高占比 `footprint.gdshader` 采样导致帧率明显下降（桌面 37.9 fps / 安卓模拟 19.0 fps），后续如需优化贴花片元开销可再单独处理。
+
+### 验证与回归说明
+
+- **已通过验证**：Rust `cargo test --locked`（59 项全绿，本轮未改动 Rust 代码）、`godot --headless --path . --quit-after 5` 启动校验、以及隔离 Headless Sway 下 `scripts/district_stats.gd` 与 `tests/giant_view_probe.gd`（桌面与安卓模拟口径）+ 5 张桌面截图检视。
+- **未全量重跑说明（按用户指令直接提交推送，暂跳过重测）**：在最后一次修复 `scenes/damageable.gd` 重入 borrow panic 后，仅重跑了 `tests/growth_playtest.gd`（borrow panic 已消除，`_coin_tiers_and_dwell` 仍有 2 处因 `City_2299` 与旧测点重叠引发的失败）；其余 7 个 Godot 无界面回归仅在最后一次 `damageable.gd` 改动前跑过，本次推送前按要求未再全量重测。
+
+---
+
 ## 2026-11-30（第二轮）— v3 有机都市：Y 字穿城河、24° CBD、双地标与彻底去港口化
 
 - **按 v3 蓝图重写城市生成器。** `scenes/district_expansion.gd` 整体重做为蓝图驱动：SVG 坐标 (110..370, 46..566) 一一映射到 1,418 × 2,836 米地块，所有分区、河道、干道、地标位置均由 `bp()` 从蓝图换算，不再有港口分区与 36 米全图棋盘格。旧港池、龙门吊、货船、集装箱堆场、干船坞、防波堤、系船柱、灯塔与雷达塔全部删除；`district.tscn` 里 37 个道路 GLB 图块与四个 Road* 外部资源一并移除，地表、道路、河道与桥面改由新的 surface 合并网格绘制。

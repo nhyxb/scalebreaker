@@ -761,7 +761,9 @@ func _coin_tiers_and_dwell() -> void:
 	var player := _giant()
 	for frame in 45:
 		rival.position = anchor
-		near_coin.position = anchor + Vector3.BACK * 16.0
+		# The v3 CBD towers own the straight-north block, so the feet coin sits
+		# in the open east street 16 m from the rival.
+		near_coin.position = anchor + Vector3.RIGHT * 16.0
 		zone_coin.position = anchor + Vector3.BACK * 150.0
 		far_coin.position = anchor + Vector3.FORWARD * 420.0
 		player.position = OPEN_STREET + Vector3.RIGHT * 200.0

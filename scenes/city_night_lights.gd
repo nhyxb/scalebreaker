@@ -61,11 +61,13 @@ static var _near_shader: Shader
 static var _far_tex_shader: Shader
 static var _far_box_shader: Shader
 static var _lamp_shader: Shader
+static var _water_shader: Shader
 static var _surface_shaders: Dictionary = {} # key -> Shader
 static var _near_mats: Dictionary = {}   # kit -> ShaderMaterial
 static var _far_tex_mat: ShaderMaterial
 static var _far_box_mat: ShaderMaterial
 static var _lamp_mat: ShaderMaterial
+static var _water_mat: ShaderMaterial
 static var _surface_mats: Dictionary = {} # cache key -> ShaderMaterial
 static var _masks: Dictionary = {}       # key -> ImageTexture
 
@@ -80,6 +82,8 @@ static func set_night_glow(level: float) -> void:
 		_far_box_mat.set_shader_parameter(&"night_glow", _night_glow)
 	if _lamp_mat != null:
 		_lamp_mat.set_shader_parameter(&"night_glow", _night_glow)
+	if _water_mat != null:
+		_water_mat.set_shader_parameter(&"night_glow", _night_glow)
 
 
 static func get_night_glow() -> float:
@@ -134,6 +138,9 @@ static func _push_giant_shadow_uniforms() -> void:
 	if _lamp_mat != null:
 		_lamp_mat.set_shader_parameter(&"giant_shadow_params", params)
 		_lamp_mat.set_shader_parameter(&"giant_shadow_tint", _giant_shadow_tint)
+	if _water_mat != null:
+		_water_mat.set_shader_parameter(&"giant_shadow_params", params)
+		_water_mat.set_shader_parameter(&"giant_shadow_tint", _giant_shadow_tint)
 	for mat: ShaderMaterial in _surface_mats.values():
 		mat.set_shader_parameter(&"giant_shadow_params", params)
 		mat.set_shader_parameter(&"giant_shadow_tint", _giant_shadow_tint)
@@ -142,11 +149,12 @@ static func _push_giant_shadow_uniforms() -> void:
 ## Wraps a static ground/road/lot/tree/frame StandardMaterial3D in a cached GL-Compatibility
 ## ShaderMaterial that preserves its albedo/normal/roughness/metallic/detail grain while
 ## receiving Yumeka's zero-draw-call, zero-Z-fighting world-space looming shadow.
-static func shadowed_surface_material(source: Material, detail_tex: Texture2D = null) -> Material:
+static func shadowed_surface_material(source: Material, detail_tex: Texture2D = null,
+		grass_turf := false) -> Material:
 	var std := source as StandardMaterial3D
 	if std == null:
 		return source
-	var key := "%d|%d" % [std.get_instance_id(), detail_tex.get_instance_id() if detail_tex != null else 0]
+	var key := "%d|%d|%d" % [std.get_instance_id(), detail_tex.get_instance_id() if detail_tex != null else 0, int(grass_turf)]
 	if _surface_mats.has(key):
 		return _surface_mats[key]
 	var has_tex := std.albedo_texture != null
@@ -154,7 +162,7 @@ static func shadowed_surface_material(source: Material, detail_tex: Texture2D = 
 	var has_detail := detail_tex != null
 	var cull_disabled := (std.cull_mode == BaseMaterial3D.CULL_DISABLED)
 	var mat := ShaderMaterial.new()
-	mat.shader = _get_surface_shader(has_tex, has_nrm, has_detail, cull_disabled)
+	mat.shader = _get_surface_shader(has_tex, has_nrm, has_detail, cull_disabled, grass_turf)
 	mat.set_shader_parameter(&"albedo_col", std.albedo_color)
 	mat.set_shader_parameter(&"roughness_val", std.roughness)
 	mat.set_shader_parameter(&"metallic_val", std.metallic)
@@ -170,8 +178,20 @@ static func shadowed_surface_material(source: Material, detail_tex: Texture2D = 
 	return mat
 
 
-static func _get_surface_shader(has_tex: bool, has_nrm: bool, has_detail: bool, cull_disabled: bool) -> Shader:
-	var key := "%d_%d_%d_%d" % [int(has_tex), int(has_nrm), int(has_detail), int(cull_disabled)]
+static func water_material(depth_tex: Texture2D, world_bounds: Vector4) -> Material:
+	if _water_mat == null:
+		_water_mat = ShaderMaterial.new()
+		_water_mat.shader = _get_water_shader()
+	_water_mat.set_shader_parameter(&"depth_tex", depth_tex)
+	_water_mat.set_shader_parameter(&"world_bounds", world_bounds)
+	_water_mat.set_shader_parameter(&"night_glow", _night_glow)
+	_apply_shadow_params(_water_mat)
+	return _water_mat
+
+
+static func _get_surface_shader(has_tex: bool, has_nrm: bool, has_detail: bool,
+		cull_disabled: bool, grass_turf := false) -> Shader:
+	var key := "%d_%d_%d_%d_%d" % [int(has_tex), int(has_nrm), int(has_detail), int(cull_disabled), int(grass_turf)]
 	if _surface_shaders.has(key):
 		return _surface_shaders[key]
 	var sh := Shader.new()
@@ -188,6 +208,29 @@ static func _get_surface_shader(has_tex: bool, has_nrm: bool, has_detail: bool, 
 	var detail_line := ""
 	if has_detail:
 		detail_line = "	col *= texture(detail_tex, v_world_pos.xz * 5.0).rgb;\n"
+	var turf_fn := ""
+	var turf_line := ""
+	if grass_turf:
+		turf_fn = """
+float turf_noise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = fract(p);
+	f = f * f * (3.0 - 2.0 * f);
+	float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453);
+	float b = fract(sin(dot(i + vec2(1.0, 0.0), vec2(127.1, 311.7))) * 43758.5453);
+	float c = fract(sin(dot(i + vec2(0.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+	float d = fract(sin(dot(i + vec2(1.0, 1.0), vec2(127.1, 311.7))) * 43758.5453);
+	return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+"""
+		turf_line = """	float n_macro = turf_noise(v_world_pos.xz * 0.036);
+	float n_mid = turf_noise(v_world_pos.xz * 0.22);
+	float n_fine = turf_noise(v_world_pos.xz * 1.15);
+	vec3 warm_turf = col * vec3(1.09, 1.04, 0.84);
+	vec3 lush_turf = col * vec3(0.82, 0.95, 0.86);
+	col = mix(lush_turf, warm_turf, n_macro * 0.55 + n_mid * 0.45);
+	col *= 0.89 + 0.22 * n_fine;
+"""
 	var nrm_line := ""
 	if has_nrm:
 		nrm_line = "	NORMAL_MAP = texture(normal_tex, UV).rgb;\n\tNORMAL_MAP_DEPTH = normal_scale;\n"
@@ -198,21 +241,83 @@ uniform float roughness_val = 0.92;
 uniform float metallic_val = 0.0;
 %s%s
 varying vec3 v_world_pos;
-%s
+%s%s
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 
 void fragment() {
-	vec3 col = albedo_col.rgb;
-%s%s	ALBEDO = apply_giant_shadow(col, v_world_pos, giant_shadow_params, giant_shadow_tint);
+	vec3 col = albedo_col.rgb * COLOR.rgb;
+%s%s%s	ALBEDO = apply_giant_shadow(col, v_world_pos, giant_shadow_params, giant_shadow_tint);
 	ROUGHNESS = roughness_val;
 	METALLIC = metallic_val;
 	SPECULAR = 0.22;
 %s}
-""" % [render_line, decls, _GIANT_SHADOW_UNIFORMS, _GIANT_SHADOW_FN, tex_line, detail_line, nrm_line]
+""" % [render_line, decls, _GIANT_SHADOW_UNIFORMS, _GIANT_SHADOW_FN, turf_fn, tex_line, detail_line, turf_line, nrm_line]
 	_surface_shaders[key] = sh
 	return sh
+
+
+static func _get_water_shader() -> Shader:
+	if _water_shader != null:
+		return _water_shader
+	_water_shader = Shader.new()
+	_water_shader.code = """
+shader_type spatial;
+render_mode cull_disabled;
+
+uniform sampler2D depth_tex : filter_linear, repeat_disable;
+uniform vec4 world_bounds = vec4(-709.0, -2127.0, 1418.0, 2836.0);
+uniform float night_glow = 0.0;
+%s
+varying vec3 v_world_pos;
+%s
+float wave_h(vec2 p) {
+	float h = sin(p.x * 0.31 + p.y * 0.19) * 0.45;
+	h += sin(p.x * -0.23 + p.y * 0.37) * 0.35;
+	h += cos(p.x * 0.53 + p.y * 0.41) * 0.20;
+	return h;
+}
+
+void vertex() {
+	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+
+void fragment() {
+	vec2 wuv = (v_world_pos.xz - world_bounds.xy) / max(world_bounds.zw, vec2(1.0));
+	float depth = texture(depth_tex, clamp(wuv, vec2(0.0), vec2(1.0))).r;
+
+	// Dual-layer slow scrolling ripple normals in world XZ.
+	vec2 p1 = v_world_pos.xz * 0.38 + vec2(TIME * 0.22, TIME * 0.09);
+	vec2 p2 = v_world_pos.xz * 0.64 + vec2(-TIME * 0.14, TIME * 0.19);
+	float eps = 0.35;
+	float hx = (wave_h(p1 + vec2(eps, 0.0)) - wave_h(p1 - vec2(eps, 0.0))) * 0.55
+			+ (wave_h(p2 + vec2(eps, 0.0)) - wave_h(p2 - vec2(eps, 0.0))) * 0.45;
+	float hz = (wave_h(p1 + vec2(0.0, eps)) - wave_h(p1 - vec2(0.0, eps))) * 0.55
+			+ (wave_h(p2 + vec2(0.0, eps)) - wave_h(p2 - vec2(0.0, eps))) * 0.45;
+	vec3 world_n = normalize(vec3(-hx * 0.16, 1.0, -hz * 0.16));
+	NORMAL = normalize((VIEW_MATRIX * vec4(world_n, 0.0)).xyz);
+
+	// Shallow shore aqua -> deep harbour teal-blue gradient + soft shore foam line.
+	vec3 shallow_col = vec3(0.35, 0.65, 0.74);
+	vec3 deep_col = vec3(0.10, 0.30, 0.47);
+	vec3 base_col = mix(shallow_col, deep_col, smoothstep(0.0, 0.85, depth));
+	float ripple_band = sin(depth * 26.0 - TIME * 1.1) * 0.5 + 0.5;
+	float foam = smoothstep(0.11, 0.0, depth) * (0.45 + 0.35 * ripple_band);
+	base_col = mix(base_col, vec3(0.84, 0.92, 0.96), foam * 0.55);
+
+	// Fresnel sky reflection (adapts to day/night).
+	float fresnel = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 3.2);
+	vec3 sky_refl = mix(vec3(0.62, 0.80, 0.95), vec3(0.09, 0.15, 0.27), night_glow);
+	vec3 final_col = mix(base_col, sky_refl, fresnel * 0.62);
+
+	ALBEDO = apply_giant_shadow(final_col, v_world_pos, giant_shadow_params, giant_shadow_tint);
+	ROUGHNESS = 0.09;
+	METALLIC = 0.08;
+	SPECULAR = 0.78;
+}
+""" % [_GIANT_SHADOW_UNIFORMS, _GIANT_SHADOW_FN]
+	return _water_shader
 
 
 ## Returns a shared night-aware ShaderMaterial for a Kenney kit building material
@@ -428,7 +533,7 @@ static func _get_far_shader(textured: bool) -> Shader:
 		return _far_box_shader
 	var shader := Shader.new()
 	var albedo_decl := "uniform sampler2D albedo_tex : source_color, filter_linear_mipmap;\n" if textured else ""
-	var albedo_expr := "texture(albedo_tex, UV).rgb * COLOR.rgb" if textured else "COLOR.rgb"
+	var tex_shade := "mix(vec3(1.0), texture(albedo_tex, UV).rgb * 1.16, 0.45)" if textured else "vec3(1.0)"
 	shader.code = """
 shader_type spatial;
 render_mode cull_disabled;
@@ -438,6 +543,7 @@ uniform float emission_strength = 1.9;
 %s
 varying vec3 v_world_pos;
 varying vec3 v_world_nrm;
+varying vec4 v_custom;
 %s
 float hash31(vec3 p) {
 	p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -448,44 +554,67 @@ float hash31(vec3 p) {
 void vertex() {
 	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	v_world_nrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	v_custom = INSTANCE_CUSTOM;
 }
 
 void fragment() {
-	ALBEDO = apply_giant_shadow(%s, v_world_pos, giant_shadow_params, giant_shadow_tint);
-	ROUGHNESS = 0.90;
-	METALLIC = 0.0;
-	SPECULAR = 0.18;
+	vec3 tex_mod = %s;
+	vec3 wall_col = COLOR.rgb * tex_mod;
+	vec3 roof_col = (dot(v_custom.rgb, vec3(1.0)) > 0.01 ? v_custom.rgb : COLOR.rgb * 0.72) * tex_mod;
+	float style = abs(v_custom.a);
+	float intact = v_custom.a >= 0.0 ? 1.0 : 0.35;
+	bool is_roof = v_world_nrm.y > 0.42;
+	vec3 base_albedo = is_roof ? roof_col : wall_col;
+	float roughness_out = 0.88;
+	float spec_out = 0.20;
 
-	// Strictly vertical exterior walls above street floor: crisp procedural window grid
-	// so distant skyline blocks match near kit buildings with zero roof/wall wash.
-	if (night_glow > 0.001 && abs(v_world_nrm.y) < 0.22 && v_world_pos.y > 2.2) {
-		float horiz_coord = abs(v_world_nrm.x) > 0.5 ? v_world_pos.z : v_world_pos.x;
-		vec2 cell_sz = vec2(3.4, 3.6);
+	// Vertical exterior walls above street level: crisp procedural window grid both day and night
+	// so distant buildings share the slate/glass rhythm of near Kenney kits instead of white boxes.
+	if (!is_roof && abs(v_world_nrm.y) < 0.38 && v_world_pos.y > 1.8) {
+		vec3 hdir = vec3(-v_world_nrm.z, 0.0, v_world_nrm.x);
+		float hlen = length(hdir);
+		float horiz_coord = hlen > 0.001 ? dot(v_world_pos, hdir / hlen) : v_world_pos.x;
+		bool dense = style > 0.7;
+		vec2 cell_sz = dense ? vec2(3.4, 3.6) : vec2(4.0, 4.0);
 		vec2 gp = vec2(horiz_coord, v_world_pos.y) / cell_sz;
 		vec2 gf = fract(gp);
-		float win_x = step(0.24, gf.x) * step(gf.x, 0.76);
-		float win_y = step(0.28, gf.y) * step(gf.y, 0.74);
+		vec2 pad = dense ? vec2(0.15, 0.22) : vec2(0.28, 0.28);
+		float win_x = smoothstep(pad.x - 0.04, pad.x + 0.04, gf.x) * (1.0 - smoothstep(1.0 - pad.x - 0.04, 1.0 - pad.x + 0.04, gf.x));
+		float win_y = smoothstep(pad.y - 0.04, pad.y + 0.04, gf.y) * (1.0 - smoothstep(1.0 - pad.y - 0.04, 1.0 - pad.y + 0.04, gf.y));
 		float aperture = win_x * win_y;
-		if (aperture > 0.5) {
-			vec3 cell_id = floor(v_world_pos / vec3(3.4, 3.6, 3.4));
+		if (aperture > 0.02) {
+			vec3 cell_id = floor(v_world_pos / vec3(cell_sz.x, cell_sz.y, cell_sz.x));
 			float h = hash31(cell_id);
-			vec3 glow_col = vec3(0.0);
-			float lit = 0.0;
-			if (h < 0.42) {
-				glow_col = vec3(1.00, 0.77, 0.38);
-				lit = 1.0;
-			} else if (h < 0.62) {
-				glow_col = vec3(1.00, 0.90, 0.68);
-				lit = 0.92;
-			} else if (h < 0.75) {
-				glow_col = vec3(0.68, 0.86, 1.00);
-				lit = 0.85;
+			vec3 day_glass = mix(vec3(0.44, 0.59, 0.76), vec3(0.60, 0.77, 0.91), h) * intact;
+			day_glass = mix(day_glass, day_glass * 0.26, night_glow * 0.85);
+			base_albedo = mix(base_albedo, day_glass, aperture);
+			roughness_out = mix(roughness_out, 0.26, aperture);
+			spec_out = mix(spec_out, 0.44, aperture);
+
+			if (night_glow > 0.001 && aperture > 0.45) {
+				vec3 glow_col = vec3(0.0);
+				float lit = 0.0;
+				if (h < 0.42) {
+					glow_col = vec3(1.00, 0.77, 0.38);
+					lit = 1.0;
+				} else if (h < 0.62) {
+					glow_col = vec3(1.00, 0.90, 0.68);
+					lit = 0.92;
+				} else if (h < 0.75) {
+					glow_col = vec3(0.68, 0.86, 1.00);
+					lit = 0.85;
+				}
+				EMISSION = glow_col * (lit * night_glow * emission_strength * intact);
 			}
-			EMISSION = glow_col * (lit * night_glow * emission_strength);
 		}
 	}
+
+	ALBEDO = apply_giant_shadow(base_albedo, v_world_pos, giant_shadow_params, giant_shadow_tint);
+	ROUGHNESS = roughness_out;
+	METALLIC = 0.0;
+	SPECULAR = spec_out;
 }
-""" % [albedo_decl, _GIANT_SHADOW_UNIFORMS, _GIANT_SHADOW_FN, albedo_expr]
+""" % [albedo_decl, _GIANT_SHADOW_UNIFORMS, _GIANT_SHADOW_FN, tex_shade]
 	if textured:
 		_far_tex_shader = shader
 	else:
