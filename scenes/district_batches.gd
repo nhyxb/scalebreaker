@@ -8,7 +8,7 @@ extends Node3D
 ##          `NEAR_RADIUS` of the camera (refilled when the camera moves)
 ##   far    `low-detail-building-*` proxies (86-378 faces) + one box proxy, one MultiMesh
 ##          per proxy for every building outside `NEAR_RADIUS`, shadows off
-##   ruin   one shared rubble mound for every collapsed building, shadows off
+##   ruin   one shared flat rubble pile for every collapsed building, shadows off
 ##
 ## Hidden slots use zero scale to collapse the mesh to a point. The original building
 ## node still drives the collapse animation and the walkable rubble.
@@ -130,7 +130,7 @@ func prepare(targets: Node3D) -> void:
 	for i in _entries.size():
 		var entry: Dictionary = _entries[i]
 		_write_far(entry, false)
-	_ruin_mesh = _mound_proxy()
+	_ruin_mesh = _rubble_proxy()
 	_ruin_node = _make_layer("Ruins", _ruin_mesh, true, false)
 	_refill(Vector2(0.0, 0.0), true, MIN_NEAR_RADIUS)
 
@@ -296,9 +296,20 @@ func _refill_ruins() -> void:
 	for slot in _ruins.size():
 		var entry: Dictionary = _entries[_ruins[slot]]
 		var footprint: Vector3 = entry["node"].get(&"footprint")
-		var scale := Vector3(maxf(footprint.x, 0.2), maxf(footprint.y * 0.22, 0.15), maxf(footprint.z, 0.2))
-		mm.set_instance_transform(slot, Transform3D(
-				entry["basis"] * Basis.from_scale(scale), entry["position"]))
+		var position: Vector3 = entry["position"]
+		# Pile height matches the walkable ruin-floor peak (max 2.6 m) instead of
+		# scaling with the fallen building, and each pile gets its own stable yaw
+		# so neighbouring ruins never read as copies.
+		var height := clampf(footprint.y * 0.11, 0.6, 2.6)
+		var seed_val := int(absf(position.x * 53.0 + position.z * 97.0)) + 13
+		var yaw := fposmod(float(seed_val % 6283) / 1000.0, TAU)
+		var facing: Basis = entry["basis"]
+		var basis := facing * Basis(Vector3.UP, yaw) \
+				* Basis.from_scale(Vector3(
+						maxf(footprint.x, 0.2),
+						maxf(height / 0.6, 0.25),
+						maxf(footprint.z, 0.2)))
+		mm.set_instance_transform(slot, Transform3D(basis, position))
 		mm.set_instance_color(slot, entry["ruin_color"])
 
 
@@ -373,41 +384,52 @@ func _box_proxy() -> ArrayMesh:
 	return merge_parts(parts, Transform3D(), true)
 
 
-func _mound_proxy() -> ArrayMesh:
-	var rings := 8
-	var surface := SurfaceTool.new()
-	surface.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var low := 0.0
-	var high := 1.0
-	var inner := 0.34
-	for i in rings:
-		var a0 := TAU * float(i) / float(rings)
-		var a1 := TAU * float(i + 1) / float(rings)
-		var p0 := Vector3(cos(a0) * 0.5, low, sin(a0) * 0.5)
-		var p1 := Vector3(cos(a1) * 0.5, low, sin(a1) * 0.5)
-		var q0 := Vector3(cos(a0) * inner, high * (0.75 + 0.25 * float(i % 2)), sin(a0) * inner)
-		var q1 := Vector3(cos(a1) * inner, high * (0.75 + 0.25 * float((i + 1) % 2)), sin(a1) * inner)
-		_add_tri(surface, p0, p1, q1)
-		_add_tri(surface, p0, q1, q0)
-		var apex := Vector3(0.0, high * 1.1, 0.0)
-		_add_tri(surface, q0, q1, apex)
-	var mesh := surface.commit() as ArrayMesh
+## Flat, haphazard rubble: a low ground pad plus tilted slabs, chunks and long
+## beams poking out of the pile — never the old smooth cone mound. Peaks stay
+## near unit 0.6 so `_refill_ruins` can match the visual height to the
+## walkable ruin-floor heightmap.
+func _rubble_proxy() -> ArrayMesh:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261125
+	var parts: Array = []
 	var material := StandardMaterial3D.new()
-	material.vertex_color_use_as_albedo = true
-	material.vertex_color_is_srgb = false
-	material.roughness = 0.95
-	mesh.surface_set_material(0, material)
+	material.albedo_color = Color(1.0, 1.0, 1.0)
+	# Low base pad covering most of the footprint.
+	var pad := BoxMesh.new()
+	pad.material = material
+	pad.size = Vector3(1.0, 0.14, 1.0)
+	parts.append([pad, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.07, 0.0))])
+	# Scattered tilted chunks with random rotation and scale.
+	for i in 11:
+		var chunk := BoxMesh.new()
+		chunk.material = material
+		var size := Vector3(rng.randf_range(0.18, 0.50), rng.randf_range(0.10, 0.34),
+				rng.randf_range(0.18, 0.50))
+		chunk.size = size
+		var angle := TAU * float(i) / 11.0 + rng.randf_range(-0.4, 0.4)
+		var radius := rng.randf_range(0.04, 0.40)
+		var basis := Basis(Vector3.UP, rng.randf_range(0.0, TAU)) \
+				* Basis(Vector3.RIGHT, rng.randf_range(-0.5, 0.5)) \
+				* Basis(Vector3.BACK, rng.randf_range(-0.4, 0.4))
+		var pos := Vector3(cos(angle) * radius,
+				size.y * rng.randf_range(0.28, 0.5), sin(angle) * radius)
+		parts.append([chunk, Transform3D(basis, pos)])
+	# A few long beams sticking out of the pile.
+	for i in 3:
+		var beam := BoxMesh.new()
+		beam.material = material
+		beam.size = Vector3(rng.randf_range(0.55, 0.9), 0.09, 0.14)
+		var angle := rng.randf_range(0.0, TAU)
+		var basis := Basis(Vector3.UP, angle) * Basis(Vector3.BACK, rng.randf_range(-0.28, 0.28))
+		var pos := Vector3(cos(angle) * 0.2, rng.randf_range(0.10, 0.28), sin(angle) * 0.2)
+		parts.append([beam, Transform3D(basis, pos)])
+	var mesh := merge_parts(parts, Transform3D(), true)
+	var tint := StandardMaterial3D.new()
+	tint.vertex_color_use_as_albedo = true
+	tint.vertex_color_is_srgb = false
+	tint.roughness = 0.95
+	mesh.surface_set_material(0, tint)
 	return mesh
-
-
-func _add_tri(surface: SurfaceTool, a: Vector3, b: Vector3, c: Vector3) -> void:
-	var normal := (b - a).cross(c - a).normalized()
-	surface.set_normal(normal)
-	surface.add_vertex(a)
-	surface.set_normal(normal)
-	surface.add_vertex(b)
-	surface.set_normal(normal)
-	surface.add_vertex(c)
 
 
 ## MultiMesh instance colours only reach the albedo when the material asks for vertex

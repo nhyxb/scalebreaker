@@ -80,6 +80,12 @@ const ANKLE_GROUND_Y := 0.125219
 const HEEL_TO_BALL_DIST := BALL_Z_FROM_ANKLE - HEEL_Z_FROM_ANKLE # 0.110
 
 const TURN_EYE_MAX_YAW := 0.135
+# Target look-at caps: the head never cranks past a natural neck turn and the
+# eyes only add a subtle convergence, never a white-eye roll.
+const GAZE_MAX_YAW := 0.92
+const GAZE_MAX_PITCH_UP := 0.55
+const GAZE_MAX_PITCH_DOWN := 0.72
+const GAZE_SMOOTH_RATE := 6.5
 const TURN_HEAD_OVER_PELVIS_MAX := 1.18
 const TURN_CHEST_OVER_PELVIS_MAX := 0.54
 const STAND_START_DEADZONE := 0.22      # ~12.6 deg: eyes/head glance without shuffling feet
@@ -443,6 +449,11 @@ var _eye_idle_target := Vector2.ZERO
 var _head_idle_gaze := Vector2.ZERO
 var _gaze_timer := 1.4
 var _gaze_seed := 137
+# Target look-at: Rust feeds the AI target (rival chest / facade / coin); the
+# head, neck and eyes converge on it inside tight anatomical limits.
+var _gaze_target_active := false
+var _gaze_target_point := Vector3.ZERO
+var _gaze_look := Vector2.ZERO         # smoothed target look-at (x: yaw, y: pitch +down)
 
 
 func _ready() -> void:
@@ -677,6 +688,22 @@ func set_detail_tier(tier: int) -> void:
 
 func detail_tier() -> int:
 	return _detail_tier
+
+
+## World point the AI giant should look at this frame (rival chest / facade
+## middle / coin) or `false` to release the gaze back to idle. First-person
+## players, human-stage pedestrians and distant LOD tiers keep the idle gaze.
+func set_gaze_target(active: bool, point: Vector3) -> void:
+	_gaze_target_active = (
+		active
+		and _detail_tier == 0
+		and not _first_person_enabled
+		and not _human_stage
+		and _skeleton != null
+		and _bone.has("Head")
+		and _bone.has("Neck")
+	)
+	_gaze_target_point = point
 
 
 func _apply_detail_tier() -> void:
@@ -4883,6 +4910,11 @@ func _update_gaze(dt: float) -> void:
 				clampf((_eye_idle_target.x - _head_idle_gaze.x * 0.5) * idle_w + turn_glance, -TURN_EYE_MAX_YAW, TURN_EYE_MAX_YAW),
 				clampf((_eye_idle_target.y - _head_idle_gaze.y * 0.5) * idle_w, -0.065, 0.095)
 			)
+		# Target convergence: a subtle extra eye turn toward the look-at point,
+		# tightly clamped so the eyes never roll past a natural saccade.
+		if _gaze_target_active:
+			target_eye.x = clampf(target_eye.x + _gaze_look.x * 0.15, -TURN_EYE_MAX_YAW, TURN_EYE_MAX_YAW)
+			target_eye.y = clampf(target_eye.y + _gaze_look.y * 0.15, -0.065, 0.095)
 		_eye_gaze = _eye_gaze.lerp(target_eye, minf(dt * 24.0, 1.0))
 	elif _pickup_crush_active:
 		_eye_gaze = _pickup_eye_target * _pickup_eye_override
@@ -4900,6 +4932,40 @@ func _update_gaze(dt: float) -> void:
 	if _eye_r >= 0:
 		var q_r := Quaternion(_eye_r_axes.y, _eye_gaze.x) * Quaternion(_eye_r_axes.x, _eye_gaze.y)
 		_skeleton.set_bone_pose_rotation(_eye_r, _eye_r_rest * q_r)
+
+	_apply_target_gaze(dt)
+
+
+## Head/neck overlay toward the AI target: runs after every pose function has
+## set its neck/head rotation, composing the smoothed look-at on top. Clamped
+## to natural neck limits and rate-smoothed so the head never cranks or snaps.
+func _apply_target_gaze(dt: float) -> void:
+	var look := Vector2.ZERO
+	if _gaze_target_active:
+		var head_idx: int = _bone["Head"]
+		var head_world := _skeleton.global_transform * _skeleton.get_bone_global_pose(head_idx).origin
+		var to_target := _gaze_target_point - head_world
+		if to_target.length_squared() > 0.01:
+			to_target = to_target.normalized()
+			var yaw_world := atan2(-to_target.x, -to_target.z)
+			var pitch := -asin(clampf(to_target.y, -1.0, 1.0))
+			look = Vector2(
+				clampf(angle_difference(_pelvis_world_yaw, yaw_world), -GAZE_MAX_YAW, GAZE_MAX_YAW),
+				clampf(pitch, -GAZE_MAX_PITCH_UP, GAZE_MAX_PITCH_DOWN)
+			)
+	var rate := minf(dt * GAZE_SMOOTH_RATE, 1.0) if dt > 0.0 else 1.0
+	_gaze_look = _gaze_look.lerp(look, rate)
+	if _gaze_look.length_squared() <= 1.0e-6:
+		return
+	# The neck carries ~42% and the head ~58%, matching the pose shares.
+	for entry: Array in [["Neck", 0.42], ["Head", 0.58]]:
+		var key: String = entry[0]
+		var share: float = entry[1]
+		var axes: Basis = _axes[key]
+		var delta := Quaternion(axes.y, _gaze_look.x * share) * Quaternion(axes.x, _gaze_look.y * share)
+		var idx: int = _bone[key]
+		var current := _skeleton.get_bone_pose_rotation(idx)
+		_skeleton.set_bone_pose_rotation(idx, current * delta)
 
 
 func _pose(key: String, pitch: float, yaw := 0.0, roll := 0.0) -> Quaternion:

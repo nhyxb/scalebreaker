@@ -107,6 +107,14 @@ const SEAWALL_BOTTOM_Y := -0.95
 const SEAWALL_TOP_Y := 0.16
 const BRIDGE_DECK_Y := 0.20
 const BRIDGE_RAIL_Y := 0.72
+# Elevated expressway viaduct: the two diagonal arterials climb onto a raised
+# deck with pier rows and guardrails, ramps at both ends, and ground streets
+# passing straight beneath the raised spans.
+const VIADUCT_DECK_Y := 6.4
+const VIADUCT_RAMP_LEN := 96.0
+const VIADUCT_PIER_SPACING := 40.0
+const VIADUCT_CLEARANCE := 4.6
+const VIADUCT_RAIL_TOP := 1.05
 const TREE_FOLIAGE_TINTS: Array[Color] = [
 	Color(0.88, 0.96, 0.80),
 	Color(0.98, 1.00, 0.86),
@@ -938,13 +946,18 @@ static func _emit_kenney_bridge_span(groups: Dictionary, road_props: Dictionary[
 static func _build_arterials(groups: Dictionary, east: PackedVector2Array,
 		west: PackedVector2Array, lamps: Array[Transform3D],
 		cars: Dictionary[String, Array], road_props: Dictionary[String, Array]) -> void:
-	_paint_road_polyline(groups, east, ARTERIAL_HALF, true, road_props)
-	_paint_road_polyline(groups, west, ARTERIAL_HALF, true, road_props)
+	_paint_viaduct(groups, east, ARTERIAL_HALF, road_props)
+	_paint_viaduct(groups, west, ARTERIAL_HALF, road_props)
 	for pair: Array in [[east, 9], [west, 13]]:
 		var pts: PackedVector2Array = pair[0]
 		var stride: int = pair[1]
+		var heights := _viaduct_profile(pts)
 		for i in range(6, pts.size() - 6, stride):
 			var p := pts[i]
+			# Street furniture only on the ground-level stretches; the raised
+			# deck carries its own tiles, rails and piers.
+			if heights[i] > 0.6:
+				continue
 			if not _inside_land(p, 24.0) or _in_river(p):
 				continue
 			var tangent := (pts[i + 1] - pts[i - 1]).normalized()
@@ -972,6 +985,205 @@ static func _build_arterials(groups: Dictionary, east: PackedVector2Array,
 				var pose := Transform3D(Basis(Vector3.UP, yaw), Vector3(lane.x, 0.03, lane.y))
 				pose.basis = pose.basis.scaled(Vector3.ONE * KIT_SCALE_CAR)
 				group.append(pose)
+
+
+# ---------------------------------------------------------------------------
+# Elevated expressway viaduct
+# ---------------------------------------------------------------------------
+
+## Smooth ramp height profile for an elevated viaduct polyline: full deck
+## height across the middle, smoothstep ramps down to the ground over
+## VIADUCT_RAMP_LEN at both ends.
+static func _viaduct_profile(pts: PackedVector2Array) -> PackedFloat32Array:
+	var heights := PackedFloat32Array()
+	if pts.is_empty():
+		return heights
+	var n := pts.size()
+	var cum := PackedFloat32Array()
+	cum.resize(n)
+	for i in range(1, n):
+		cum[i] = cum[i - 1] + pts[i - 1].distance_to(pts[i])
+	var total := cum[n - 1]
+	heights.resize(n)
+	for i in n:
+		var from_end := minf(cum[i], total - cum[i])
+		heights[i] = VIADUCT_DECK_Y * smoothstep(0.0, 1.0, clampf(from_end / VIADUCT_RAMP_LEN, 0.0, 1.0))
+	return heights
+
+
+## Height of the viaduct deck above `p` (0.0 away from both arterials), used to
+## let ground streets continue straight beneath the raised spans instead of
+## clipping before them.
+static func _viaduct_height_at(p: Vector2) -> float:
+	var best := 0.0
+	for arterial: PackedVector2Array in [_arterial_east(), _arterial_west()]:
+		var heights := _viaduct_profile(arterial)
+		for i in range(arterial.size() - 1):
+			var a := arterial[i]
+			var b := arterial[i + 1]
+			var ab := b - a
+			var length_sq := ab.length_squared()
+			var t := 0.0
+			if length_sq > 0.000001:
+				t = clampf((p - a).dot(ab) / length_sq, 0.0, 1.0)
+			if p.distance_to(a + ab * t) <= ARTERIAL_HALF + 2.0:
+				best = maxf(best, lerpf(heights[i], heights[i + 1], t))
+	return best
+
+
+## Paints a whole arterial as an elevated expressway viaduct: sloped asphalt
+## ramps up from both ends, a constant deck across the river and mid-town with
+## Kenney road tiles, continuous guardrails with caps and fascia, pier rows
+## down to the riverbed, then touchdown roundabouts with Kenney zebra
+## crossings and traffic lights on the four arms. Painted geometry and
+## MultiMesh props only — zero collision, as every road piece.
+static func _paint_viaduct(groups: Dictionary, pts: PackedVector2Array, half: float,
+		road_props: Dictionary[String, Array]) -> void:
+	if pts.size() < 2:
+		return
+	var heights := _viaduct_profile(pts)
+	var deck_half := half * 1.12
+	var road_w := half * 2.0
+	var straight_list: Array = road_props.get_or_add("roads/road-straight", [])
+	var pier_list: Array = road_props.get_or_add("roads/bridge-pillar-wide", [])
+	var pier_clock := VIADUCT_PIER_SPACING * 0.5
+	for i in range(pts.size() - 1):
+		var a := pts[i]
+		var b := pts[i + 1]
+		var ha := heights[i]
+		var hb := heights[i + 1]
+		var seg_len := a.distance_to(b)
+		if seg_len < 0.05:
+			continue
+		var dir := (b - a) / seg_len
+		var n := Vector2(-dir.y, dir.x)
+		var yaw := _yaw_of(atan2(dir.y, dir.x))
+		var mid := (a + b) * 0.5
+		var h_mid := (ha + hb) * 0.5
+		# Sloped deck on its own surface key: the ground "asphalt" layer stays
+		# flush at street level so depth separation and collision never move.
+		_quad3(groups, "viaduct",
+				_v2(a + n * deck_half, ha + 0.002), _v2(b + n * deck_half, hb + 0.002),
+				_v2(b - n * deck_half, hb + 0.002), _v2(a - n * deck_half, ha + 0.002))
+		if absf(ha - hb) < 0.05:
+			# Flat run: the Kenney road tile carries the asphalt texture.
+			straight_list.append(Transform3D(
+					Basis(Vector3.UP, yaw).scaled_local(Vector3(seg_len * 1.06, 4.0, road_w)),
+					_v2(mid, ha + 0.016)))
+			if i % 3 == 0:
+				_quad(groups, "marking",
+						mid - dir * 2.6 + n * 0.45, mid + dir * 2.6 + n * 0.45,
+						mid + dir * 2.6 - n * 0.45, mid - dir * 2.6 - n * 0.45, ha + 0.032)
+		elif i % 3 == 0:
+			# Sloped ramp: painted dashes follow the grade.
+			var n2 := n * 0.45
+			var d2 := dir * 2.6
+			_quad3(groups, "marking",
+					_v2(mid - d2 + n2, h_mid + 0.034), _v2(mid + d2 + n2, h_mid + 0.034),
+					_v2(mid + d2 - n2, h_mid + 0.034), _v2(mid - d2 - n2, h_mid + 0.034))
+		# Guardrails wherever the deck stands above the ground plane.
+		if h_mid > 1.2:
+			var inner_r := deck_half - 1.0
+			var outer_r := deck_half + 0.15
+			var center_r := (inner_r + outer_r) * 0.5
+			for side: float in [-1.0, 1.0]:
+				# Parapet wall on the deck edge.
+				_quad3(groups, "bridge_rail",
+						_v2(a + n * (inner_r * side), ha + 0.002),
+						_v2(b + n * (inner_r * side), hb + 0.002),
+						_v2(b + n * (inner_r * side), hb + VIADUCT_RAIL_TOP),
+						_v2(a + n * (inner_r * side), ha + VIADUCT_RAIL_TOP))
+				# Rail cap strip.
+				_quad3(groups, "bridge_rail",
+						_v2(a + n * (center_r * side - 0.3), ha + VIADUCT_RAIL_TOP),
+						_v2(b + n * (center_r * side - 0.3), hb + VIADUCT_RAIL_TOP),
+						_v2(b + n * (center_r * side + 0.3), hb + VIADUCT_RAIL_TOP),
+						_v2(a + n * (center_r * side + 0.3), ha + VIADUCT_RAIL_TOP))
+				# Outer fascia closing the deck edge down to the soffit.
+				_quad3(groups, "bridge_rail",
+						_v2(a + n * (outer_r * side), ha - 0.24),
+						_v2(b + n * (outer_r * side), hb - 0.24),
+						_v2(b + n * (outer_r * side), hb + 0.002),
+						_v2(a + n * (outer_r * side), ha + 0.002))
+		# Pier row under the raised deck (into the riverbed over water).
+		pier_clock += seg_len
+		if h_mid > VIADUCT_CLEARANCE and pier_clock >= VIADUCT_PIER_SPACING \
+				and i > 0 and i < pts.size() - 2:
+			pier_clock = 0.0
+			var pier_w := maxf(half * 1.9, 18.0)
+			var pier_h := (h_mid - 0.34 - SEAWALL_BOTTOM_Y) / 0.5
+			pier_list.append(Transform3D(
+					Basis(Vector3.UP, yaw).scaled_local(Vector3(pier_w, pier_h, pier_w)),
+					Vector3(mid.x, SEAWALL_BOTTOM_Y, mid.y)))
+		if h_mid < 2.0:
+			_add_spawn(mid)
+	_touchdown_nodes(groups, pts, half, road_props)
+
+
+## Painted roundabout: asphalt ring, kerbed grass island and a plaza centre.
+## The Kenney pack has no roundabout piece, so the ring is painted ground
+## geometry like every other road surface (still zero collision).
+static func _paint_roundabout(groups: Dictionary, center: Vector2) -> void:
+	_poly_pad(groups, "asphalt", _disc_poly(center, 24.0), 0.004)
+	_poly_pad(groups, "grass", _disc_poly(center, 9.0), 0.01)
+	_poly_pad(groups, "plaza", _disc_poly(center, 5.0), 0.008)
+
+
+## Touchdown nodes just past each ramp end: a painted roundabout plus Kenney
+## zebra-crossing tiles and traffic lights on the four arms.
+static func _touchdown_nodes(groups: Dictionary, pts: PackedVector2Array, half: float,
+		road_props: Dictionary[String, Array]) -> void:
+	var n := pts.size()
+	if n < 3:
+		return
+	var cross_list: Array = road_props.get_or_add("roads/road-crossing", [])
+	var light_list: Array = road_props.get_or_add("roads/traffic-light", [])
+	var want := VIADUCT_RAMP_LEN + 26.0
+	for from_start: bool in [true, false]:
+		var center := _point_at_distance(pts, want, from_start)
+		if not _inside_land(center, 32.0) or _in_river(center):
+			continue
+		var tangent := _tangent_at_distance(pts, want, from_start)
+		var yaw := _yaw_of(atan2(tangent.y, tangent.x))
+		_paint_roundabout(groups, center)
+		for arm in 4:
+			var angle := yaw + TAU * float(arm) / 4.0
+			var dir := Vector2(cos(angle), sin(angle))
+			# Kenney zebra crossing tile across each arm, just outside the ring.
+			var tile_at := center + dir * 31.0
+			cross_list.append(Transform3D(
+					Basis(Vector3.UP, angle).scaled_local(Vector3(16.0, 4.0, half * 2.1)),
+					_v2(tile_at, 0.016)))
+			# Traffic light on the right-hand entry corner of each arm.
+			var light_at := center + dir * 18.0 + Vector2(-dir.y, dir.x) * (half + 3.5)
+			light_list.append(Transform3D(
+					Basis(Vector3.UP, angle + PI * 0.5).scaled_local(Vector3.ONE * KIT_SCALE_LIGHT),
+					_v2(light_at, 0.0)))
+
+
+## Point along a polyline at arc distance `want` from one end.
+static func _point_at_distance(pts: PackedVector2Array, want: float, from_start: bool) -> Vector2:
+	var n := pts.size()
+	var acc := 0.0
+	var seq := range(n - 1)
+	if not from_start:
+		seq = range(n - 2, -1, -1)
+	for i in seq:
+		var a := pts[i] if from_start else pts[i + 1]
+		var b := pts[i + 1] if from_start else pts[i]
+		var seg := a.distance_to(b)
+		if acc + seg >= want:
+			return a.lerp(b, (want - acc) / maxf(seg, 0.001))
+		acc += seg
+	return pts[n - 1] if from_start else pts[0]
+
+
+## Direction of the polyline at arc distance `want` from one end.
+static func _tangent_at_distance(pts: PackedVector2Array, want: float, from_start: bool) -> Vector2:
+	var a := _point_at_distance(pts, maxf(want - 6.0, 0.0), from_start)
+	var b := _point_at_distance(pts, want + 6.0, from_start)
+	var d := b - a
+	return d / maxf(d.length(), 0.001)
 
 
 ## A short local street crossing the main river on the second blueprint bridge.
@@ -1089,7 +1301,7 @@ static func _cbd_landmark_height(i: int, j: int) -> float:
 
 static func _street_point_ok(p: Vector2, mask: Callable) -> bool:
 	return _inside_land(p, 3.0) and not _in_river(p) \
-			and not _near_arterial(p, -0.5) \
+			and (not _near_arterial(p, -0.5) or _viaduct_height_at(p) >= VIADUCT_CLEARANCE) \
 			and not _in_stadium(p, 10.0) and not _in_convention(p, 8.0) \
 			and not _in_lake(p, 8.0) and not CORE_POCKET.grow(8.0).has_point(p) \
 			and not _poly_contains(zones()["se_green"], p) \
@@ -1949,6 +2161,7 @@ static func _ensure_materials() -> void:
 
 	# Infrastructure.
 	_mats["asphalt"] = _simple_mat(Color(0.31, 0.33, 0.36), 0.95, 0.0)
+	_mats["viaduct"] = _simple_mat(Color(0.31, 0.33, 0.36), 0.95, 0.0)
 	_mats["marking"] = _simple_mat(Color(0.90, 0.87, 0.74), 0.8, 0.0)
 	_mats["bridge"] = _simple_mat(Color(0.76, 0.76, 0.74), 0.88, 0.0)
 	_mats["bridge_rail"] = _simple_mat(Color(0.87, 0.86, 0.83), 0.82, 0.0)

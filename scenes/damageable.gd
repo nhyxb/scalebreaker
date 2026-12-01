@@ -580,11 +580,36 @@ func _spawn_collapse_fx(duration: float, simplified: bool) -> void:
 		dust_tween.tween_property(puff, "scale", puff.scale * 2.5, duration * 0.95)
 	dust_tween.tween_property(puff_mat, "albedo_color:a", 0.0, duration)
 
+	# Ground-hugging impact dust ring: spawns as the mass hits the lot and rolls
+	# outward along the ground plane, flattening as it fades.
+	var ring := TorusMesh.new()
+	ring.inner_radius = 0.86
+	ring.outer_radius = 1.0
+	ring.rings = 40
+	ring.ring_segments = 5
+	var ring_mesh := MeshInstance3D.new()
+	ring_mesh.mesh = ring
+	ring_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var ring_mat := StandardMaterial3D.new()
+	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ring_mat.albedo_color = Color("#c7a47d", 0.5)
+	ring_mesh.material_override = ring_mat
+	ring_mesh.position = Vector3(0.0, 0.10, 0.0)
+	ring_mesh.scale = Vector3.ONE * base_rad * 0.4
+	ring_mesh.scale.y = 0.35
+	dust_root.add_child(ring_mesh)
+	var ring_delay := 0.0 if simplified else duration * 0.62
+	var ring_time := clampf(duration * 0.55, 0.35, 0.9)
+	dust_tween.tween_property(ring_mesh, "scale", Vector3(base_rad * 1.7, 0.16, base_rad * 1.7), ring_time) \
+			.set_delay(ring_delay).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	dust_tween.tween_property(ring_mat, "albedo_color:a", 0.0, ring_time).set_delay(ring_delay)
+
 	# Falling rubble/debris chunks bursting outward and landing on the ground.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(absf(position.x * 53.0 + position.z * 97.0)) + 31
 	var debris_mat := _debris_material()
-	var chunk_count := 5 if simplified else 9
+	var chunk_count := 5 if simplified else 12
 	var chunk_scale := clampf(base_rad * 0.14, 0.8, 3.2)
 	var debris_time := clampf(duration * 0.65, 0.75, 1.45)
 	for i in chunk_count:
@@ -613,17 +638,22 @@ func _spawn_collapse_fx(duration: float, simplified: bool) -> void:
 func _play_procedural_collapse() -> void:
 	_visual.name = "CollapseModel"
 	var drop_h := maxf(footprint.y * 0.92, 4.0)
-	var duration := COLLAPSE_SECONDS if (not historic_style.is_empty() or intact_scene != null) \
-			else clampf(1.25 + footprint.y * 0.035, 1.35, 2.55)
-	var tilt_x := 0.24 if int(absf(position.x + position.z)) % 2 == 0 else -0.22
-	var tilt_z := 0.18 if int(absf(position.x * 3.0)) % 2 == 0 else -0.19
+	# A fast compression fall: the mass tips over one edge and flattens instead
+	# of slowly sinking. Roughly 40% quicker than the old collapse.
+	var duration := COLLAPSE_SECONDS * 0.6 if (not historic_style.is_empty() or intact_scene != null) \
+			else clampf(0.72 + footprint.y * 0.022, 0.8, 1.5)
+	var tilt_x := 0.44 if int(absf(position.x + position.z)) % 2 == 0 else -0.42
+	var tilt_z := 0.16 if int(absf(position.x * 3.0)) % 2 == 0 else -0.15
 
 	_spawn_collapse_fx(duration, false)
 
 	_collapse = create_tween().set_parallel(true)
 	_collapse.tween_property(_visual, "position:y", -drop_h, duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	_collapse.tween_property(_visual, "rotation", Vector3(tilt_x, 0.06, tilt_z), duration).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN)
-	_collapse.tween_property(_visual, "scale:y", 0.35, duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	# Crush under its own weight: strong vertical squash with a small bulge.
+	_collapse.tween_property(_visual, "scale:y", 0.16, duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	_collapse.tween_property(_visual, "scale:x", 1.06, duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	_collapse.tween_property(_visual, "scale:z", 1.06, duration).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	_collapse.chain().tween_callback(_show_ruins)
 
 
@@ -710,29 +740,37 @@ func _procedural_ruins() -> Node3D:
 	var slab_mat := _material(Color("#5f5a52"))
 	var peak := clampf(footprint.y * 0.11, 0.9, 2.6)
 
-	# Low walkable rubble mound core
-	var mound := _box(Vector3(footprint.x * 0.88, peak * 0.72, footprint.z * 0.88), Vector3(0.0, peak * 0.32, 0.0), slab_mat)
+	# Flat walkable base pad — the pile stays low so the visual matches the
+	# ruin-floor heightmap instead of forming a smooth mound.
+	var mound := _box(Vector3(footprint.x * 0.92, peak * 0.34, footprint.z * 0.92), Vector3(0.0, peak * 0.15, 0.0), slab_mat)
 	mound.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	model.add_child(mound)
-	var crest := _box(Vector3(footprint.x * 0.52, peak * 0.65, footprint.z * 0.52), Vector3(0.0, peak * 0.62, 0.0), rubble_mat)
-	crest.rotation = Vector3(0.08, 0.35, -0.06)
-	crest.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	model.add_child(crest)
 
-	# Scattered tilted structural slabs/beams matching building palette
+	# Scattered tilted structural slabs/chunks/beams with random rotation and
+	# scale, matching the building palette.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(absf(position.x * 73.0 + position.z * 131.0)) + 17
-	for i in 7:
-		var sx := rng.randf_range(footprint.x * 0.16, footprint.x * 0.36)
-		var sy := rng.randf_range(0.45, peak * 0.65)
-		var sz := rng.randf_range(footprint.z * 0.16, footprint.z * 0.36)
-		var px := rng.randf_range(-footprint.x * 0.34, footprint.x * 0.34)
-		var pz := rng.randf_range(-footprint.z * 0.34, footprint.z * 0.34)
+	for i in 12:
+		var sx := rng.randf_range(footprint.x * 0.14, footprint.x * 0.38)
+		var sy := rng.randf_range(0.35, peak * 0.62)
+		var sz := rng.randf_range(footprint.z * 0.14, footprint.z * 0.38)
+		var px := rng.randf_range(-footprint.x * 0.36, footprint.x * 0.36)
+		var pz := rng.randf_range(-footprint.z * 0.36, footprint.z * 0.36)
 		var mat := rubble_mat if i % 2 == 0 else slab_mat
-		var chunk := _box(Vector3(sx, sy, sz), Vector3(px, sy * 0.42, pz), mat)
-		chunk.rotation = Vector3(rng.randf_range(-0.32, 0.32), rng.randf_range(0.0, TAU), rng.randf_range(-0.32, 0.32))
+		var chunk := _box(Vector3(sx, sy, sz), Vector3(px, sy * 0.40, pz), mat)
+		chunk.rotation = Vector3(rng.randf_range(-0.45, 0.45), rng.randf_range(0.0, TAU), rng.randf_range(-0.45, 0.45))
 		chunk.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		model.add_child(chunk)
+	for i in 3:
+		var beam := _box(
+				Vector3(footprint.x * rng.randf_range(0.5, 0.8), 0.28, footprint.z * 0.10),
+				Vector3(rng.randf_range(-footprint.x * 0.2, footprint.x * 0.2),
+						rng.randf_range(peak * 0.2, peak * 0.45),
+						rng.randf_range(-footprint.z * 0.3, footprint.z * 0.3)),
+				slab_mat)
+		beam.rotation = Vector3(rng.randf_range(-0.2, 0.2), rng.randf_range(0.0, TAU), rng.randf_range(-0.18, 0.18))
+		beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		model.add_child(beam)
 	return model
 
 

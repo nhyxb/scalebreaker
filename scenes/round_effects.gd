@@ -96,6 +96,49 @@ func footfall_effect(center: Vector3, yaw: float, sole_half_extents: Vector2, le
 		_footfall_dust(center, yaw, sole_half_extents, height)
 
 
+## Light walking dust for human-stage giants: two small puffs at the feet on
+## land, a faint ripple over open water, and no footprint decal. Cheap enough
+## to fire on every walk step.
+func human_footfall_effect(center: Vector3) -> void:
+	var on_water := center.y <= 1.2 and DistrictExpansion.is_open_water(Vector2(center.x, center.z))
+	var camera := get_viewport().get_camera_3d()
+	if camera:
+		var offset := camera.global_position - center
+		var reach := IMPACT_DRAW_DISTANCE * 0.6
+		if Vector2(offset.x, offset.z).length_squared() > reach * reach:
+			return
+	if _dust_material == null:
+		_create_dust_material()
+	var puff := Node3D.new()
+	puff.name = "WalkDust"
+	add_child(puff)
+	puff.global_position = Vector3(center.x, maxf(center.y, 0.0) + 0.06, center.z)
+	var tween := puff.create_tween().set_parallel().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+	if on_water:
+		var ring := _ring(puff, 0.35, 0.045, Color(SPLASH, 0.5))
+		var ring_material: StandardMaterial3D = ring.material_override
+		tween.tween_property(ring, "scale", Vector3(2.2, 1.0, 2.2), 0.4).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tween.tween_property(ring_material, "albedo_color:a", 0.0, 0.4)
+	else:
+		var mat := _dust_material.duplicate() as StandardMaterial3D
+		mat.albedo_color = Color(DUST, 0.4)
+		for i in 2:
+			var angle := float(i) * PI + _rng.randf_range(-0.4, 0.4)
+			var direction := Vector3(cos(angle), 0.0, sin(angle))
+			var cloud := MeshInstance3D.new()
+			cloud.mesh = _dust_quad
+			cloud.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			cloud.material_override = mat.duplicate()
+			cloud.scale = Vector3(0.16, 0.09, 1.0)
+			cloud.position = direction * 0.08
+			puff.add_child(cloud)
+			var lifetime := _rng.randf_range(0.32, 0.45)
+			tween.tween_property(cloud, "position", cloud.position + direction * 0.3 + Vector3.UP * 0.22, lifetime).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+			tween.tween_property(cloud, "scale", cloud.scale * 2.4, lifetime)
+			tween.tween_property(cloud.material_override, "albedo_color:a", 0.0, lifetime)
+	tween.chain().tween_callback(puff.queue_free)
+
+
 func footprint_debug() -> Array[Dictionary]:
 	var active: Array[Dictionary] = []
 	for mark in _footprints:
