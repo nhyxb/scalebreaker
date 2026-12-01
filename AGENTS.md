@@ -2,6 +2,7 @@
 
 - **每改完代码顺手跑 `scripts/sync_drive.sh`**（高优先级）：把工程代码打包到 `gdrive:gba-sync/gba_code_latest.tar.gz`，改完代码、验证通过后立即同步，不要等收尾。
 - 默认在电脑端开发和验证，新功能同时适配安卓触屏和布局。用户明确要求导出安卓端时，才构建或更新 APK。
+- **排查模块结构可先查阅 `.zcode-wiki/`（存在时）**（高优先级）：但它仅作代码导航与架构索引，实际实现一律以源码为准；日常改动与修 Bug 无需更新 Wiki，仅在目录结构、渲染架构或核心玩法大重构后，按需局部刷新对应页面。
 - 改 Rust 后先 `cargo build --locked --manifest-path rust/Cargo.toml --target-dir rust/target`，再跑 `cargo test` 和 Godot 玩法测试。
 - 跑 Godot 测试前把 `user://` 指到工程内可写目录，否则设置文件写不进去，整批设置类用例会连锁失败：
 
