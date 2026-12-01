@@ -13,7 +13,7 @@
 - **HUD 分数线。** `scenes/interface.gd` 桌面与触屏共用 `_ladder_line()`，格式 `分数 35 / 90 · 下一档 250.00 米`；`_format_height()` 自带单位，修掉重复的「米」，目标分直接用快照里已有的 `next_tier_score`。
 - **废墟去方形底板。** `scenes/district_batches.gd::_rubble_proxy()` 删掉 1×1 方形底垫，改为 10 块贴地扁碎石 + 10 块倾斜碎块 + 3 个矮土堆 + 4 根横梁；全部限制在建筑基底内切圆内（不再压到马路），峰值仍在 unit 0.6 附近以匹配可走废墟高度图。
 - **回归。** `playtest.gd` 新增 12 项：裁剪距离随身高、500 m 扬尘与水花、玩家落脚不裁剪、小腿高度带、两腿之间/抬脚高过屋顶不拆、废墟无方形底板且不出基底；`growth_playtest.gd` 增加旧键回退 1.0（三组）与开局分数对齐（25.2/100/250 m）；`touch_playtest.gd` 增加触屏 HUD 分数线。`tests/footfall_fixture.gd` 的走路拆楼站位按实测首步落点（8.85 身高倍）后撤，使真实落脚命中地块。
-- **验证。** `cargo build` / `cargo test`（61 项）通过；`godot --headless` 跑 `playtest.gd`、`growth_playtest.gd`、`touch_playtest.gd` 全绿（最终项数见下轮收口）。视觉未验证（仅 headless 逻辑通过）。
+- **验证。** `cargo build` / `cargo test` 通过（61 项）；`godot --headless` 全绿：`playtest.gd` 263 项、`growth_playtest.gd` 253 项、`touch_playtest.gd` 45 项，`--quit-after 5` 启动校验通过。视觉未验证（仅 headless 逻辑通过）。
 
 ---
 
