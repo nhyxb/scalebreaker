@@ -491,6 +491,16 @@ struct Giant {
     blocking_target: Option<usize>,
     building_target: Option<usize>,
     standing_pivot_active: bool,
+    /// Concrete goal point the forage brain committed to this frame, so the
+    /// caller can pivot in place when a forward arc cannot reach it.
+    pivot_goal: Option<Vector3>,
+    /// World point the head and eyes should look at this frame (rival chest,
+    /// facade middle, coin), refreshed by the AI brain every pursue tick.
+    gaze_point: Option<Vector3>,
+    /// Approach progress watch on the pursued goal: (goal id, last distance,
+    /// seconds without closing in). A target that stays out of reach for too
+    /// long is abandoned and replaced by a fresh forward goal.
+    approach_watch: Option<(i64, f32, f32)>,
     was_walking: bool,
     health_fraction: f32,
     silhouette_opacity: u8,
@@ -561,6 +571,51 @@ impl Giant {
         giant
     }
 
+    /// Updates the approach watch on the pursued goal; returns true once the
+    /// goal id stayed out of reach for `GOAL_ABANDON_SECONDS` and should be
+    /// replaced. Real closing-in (≥ `GOAL_PROGRESS_METRES` since the last
+    /// check) or switching to a different goal resets the timer, so pivots,
+    /// detours and blocked micro-corrections never read as giving up.
+    fn watch_goal(&mut self, id: i64, distance: f32, dt: f32) -> bool {
+        const GOAL_ABANDON_SECONDS: f32 = 3.5;
+        const GOAL_PROGRESS_METRES: f32 = 0.8;
+        let watched = self.approach_watch.take();
+        let stuck = match watched {
+            Some((watched_id, watched_distance, elapsed)) if watched_id == id => {
+                if distance + GOAL_PROGRESS_METRES < watched_distance {
+                    (distance, 0.0)
+                } else {
+                    (watched_distance, elapsed + dt)
+                }
+            }
+            _ => (distance, 0.0),
+        };
+        if stuck.1 >= GOAL_ABANDON_SECONDS {
+            return true;
+        }
+        self.approach_watch = Some((id, stuck.0, stuck.1));
+        false
+    }
+
+    /// Ids used by the approach watch and the abandoned-goal memory. Building
+    /// targets have no instance id in `pursue`, so they take negative slots.
+    fn building_watch_id(index: usize) -> i64 {
+        -(index as i64) - 1
+    }
+
+    /// Feeds the current AI target (rival chest / facade middle / coin) to the
+    /// skin so the head and eyes track it within anatomical limits.
+    fn update_gaze_target(body: &mut Gd<CharacterBody3D>, actor: &Giant) {
+        let (active, point) = match actor.gaze_point {
+            Some(point) => (true, point),
+            None => (false, Vector3::ZERO),
+        };
+        body.call(
+            "set_gaze_target",
+            &[active.to_variant(), point.to_variant()],
+        );
+    }
+
     fn new_life(body: Gd<CharacterBody3D>, index: i32, model_scale: Vector3) -> Self {
         Self {
             body,
@@ -591,6 +646,9 @@ impl Giant {
             blocking_target: None,
             building_target: None,
             standing_pivot_active: false,
+            pivot_goal: None,
+            gaze_point: None,
+            approach_watch: None,
             was_walking: false,
             health_fraction: 1.0,
             silhouette_opacity: 0,
@@ -1487,6 +1545,7 @@ impl HarborRound {
         let mut ai_hold_heading = None;
         if !player {
             giant_direction = self.pursue(actor, giant_speed, dt, &mut ai_hold_heading);
+            Giant::update_gaze_target(&mut giant, actor);
             if actor.sitting() {
                 self.drive_sit(actor, dt, false);
                 return;
@@ -1842,6 +1901,13 @@ impl HarborRound {
         ) {
             AnimateStep::GiantFootfall(footfall) => self.resolve_footfall(actor, footfall),
             AnimateStep::HumanFootfall => {
+                // Human-stage giants also kick up a light walking puff on land
+                // (faint ripple over open water); the big dust ring stays
+                // reserved for full-giant soles.
+                self.effects.as_mut().unwrap().call(
+                    "human_footfall_effect",
+                    &[actor.body.get_global_position().to_variant()],
+                );
                 if let Some(mut audio) = self.audio() {
                     audio.call(
                         "play_human_step",
@@ -3418,6 +3484,12 @@ impl HarborRound {
                     }),
             )
         {
+            // Recently abandoned goals (no approach progress for seconds) stay
+            // blacklisted until their TTL expires, so the scorer never re-picks
+            // the same unreachable prize straight after giving it up.
+            if actor.memory.is_abandoned(target.body.instance_id().to_i64()) {
+                continue;
+            }
             let at = target.position;
             let distance = horizontal(at - position).length();
             if actor.chase_target == Some(target.body.instance_id()) {
@@ -3530,6 +3602,8 @@ impl HarborRound {
         hold_heading: &mut Option<Vector3>,
     ) -> Vector3 {
         self.refresh_damage_targets(actor);
+        actor.gaze_point = None;
+        actor.pivot_goal = None;
         if actor.human {
             // Humans only forage for coins. They cannot start a fight, so they never chase one,
             // but a projected footfall underfoot still outranks any coin.
@@ -3734,6 +3808,8 @@ impl HarborRound {
         let mut chase_goal = None;
         if let Some((mut target, visible, mut sight)) = target {
             let present = target.body.get_global_position();
+            // Head/eye gaze locks onto the rival's chest while this target drives the body.
+            actor.gaze_point = Some(present + Vector3::UP * (target.size.height * 0.55));
             let offset = horizontal(present - position);
             let lead = actor.footfall.as_ref().map_or(0.25, |step| step.eta).clamp(0.0, 0.65);
             let target_radius = target.size.radius;
@@ -3803,11 +3879,32 @@ impl HarborRound {
                     *hold_heading = Some(turn_heading);
                     return Vector3::ZERO;
                 }
+                // Circling cure: a rival kept at arm's length for seconds without the
+                // gap closing is traded for a fresh forward goal instead.
+                if actor.watch_goal(target.body.instance_id().to_i64(), offset.length(), dt) {
+                    actor.memory.note_abandoned(target.body.instance_id().to_i64());
+                    actor.chase_target = None;
+                    actor.memory.last_seen = None;
+                    actor.memory.hit_from = None;
+                    actor.roam_goal = None;
+                    actor.intent_in = 0.0;
+                    return horizontal(self.wander_goal(actor, position, radius, speed) - position)
+                        .normalized_or_zero();
+                }
                 chase_goal = Some(goal);
             }
         }
         if forage_for_coin || (!can_demolish && chase_goal.is_none()) {
-            return self.forage(actor, speed, dt);
+            let direction = self.forage(actor, speed, dt);
+            // A coin goal committed this frame: pivot in place when a forward
+            // arc cannot reach it instead of circling the coin forever.
+            if let Some(goal) = actor.pivot_goal.take()
+                && let Some(hold) = self.pivot_heading(actor, goal, speed)
+            {
+                *hold_heading = Some(hold);
+                return Vector3::ZERO;
+            }
+            return direction;
         }
         if !can_demolish
             && let Some(goal) = chase_goal
@@ -3816,24 +3913,54 @@ impl HarborRound {
             return horizontal(goal - position).normalized_or_zero();
         }
 
-        let building = actor
-            .building_target
-            .map(|index| self.targets[index].footprint);
-        let blocker = actor
-            .blocking_target
-            .map(|index| self.targets[index].footprint);
-        if let Some(target) = blocker.or(building).filter(|_| attacks_scenery && chase_goal.is_none()) {
-            if crush_buildings {
-                return horizontal(target.transform.origin - position).normalized_or_zero();
-            }
-            let surface = closest_surface_point(target, position);
+        let building_index = actor.building_target;
+        let blocker_index = actor.blocking_target;
+        let building = building_index.map(|index| self.targets[index].footprint);
+        let blocker = blocker_index.map(|index| self.targets[index].footprint);
+        if let Some(index) = blocker_index.or(building_index).filter(|_| attacks_scenery && chase_goal.is_none())
+        {
+            let footprint = self.targets[index].footprint;
+            // Gaze meets the demolition target at mid-facade height.
+            actor.gaze_point = Some(
+                footprint.transform.origin + Vector3::UP * (footprint.size.y * 0.5),
+            );
+            let goal = if crush_buildings {
+                footprint.transform.origin
+            } else {
+                closest_surface_point(footprint, position)
+            };
+            let distance = horizontal(goal - position).length();
             let approach_range = (actor.height(self.max_height) * 0.34)
                 .max(footfall_reach(scale) * 1.15)
                 .max(GIANT_RADIUS * scale * 1.15);
-            if horizontal(surface - position).length() <= approach_range {
+            if !crush_buildings && distance <= approach_range {
                 // Approach and face the nearest intact facade for Punch / GrabCrush / SitCrush.
-                return horizontal(surface - position).normalized_or_zero();
+                actor.approach_watch = None;
+                return horizontal(goal - position).normalized_or_zero();
             }
+            // A goal inside the minimum turn radius at a wide angle gets a
+            // standing pivot, not another circling arc around the block.
+            if let Some(hold) = self.pivot_heading(actor, goal, speed) {
+                *hold_heading = Some(hold);
+                return Vector3::ZERO;
+            }
+            // Demolition that never closes in (fenced off, wrong side of a wall)
+            // is traded for a fresh forward goal after a few stuck seconds.
+            if actor.watch_goal(Giant::building_watch_id(index), distance, dt) {
+                actor.memory.note_abandoned(Giant::building_watch_id(index));
+                actor.building_target = None;
+                actor.blocking_target = None;
+                actor.roam_goal = None;
+                actor.intent_in = 0.0;
+                return horizontal(self.wander_goal(actor, position, GIANT_RADIUS * scale, speed)
+                    - position)
+                    .normalized_or_zero();
+            }
+            if crush_buildings {
+                return horizontal(goal - position).normalized_or_zero();
+            }
+            // Non-crush approaches fall through to the router below; `goal`
+            // resolves to the same facade point and walks the arc around it.
         }
 
         let goal = if let Some(goal) = chase_goal {
@@ -3865,6 +3992,10 @@ impl HarborRound {
             && (!roam_crush
                 || self.clear_ground_path(position, goal, GIANT_RADIUS * scale, roam_crush))
         {
+            if let Some(hold) = self.pivot_heading(actor, goal, speed) {
+                *hold_heading = Some(hold);
+                return Vector3::ZERO;
+            }
             return horizontal(goal - position).normalized_or_zero();
         }
 
@@ -3896,6 +4027,31 @@ impl HarborRound {
             [] => goal,
         };
         horizontal(next - position).normalized_or_zero()
+    }
+
+    /// Heading for an in-place pivot when a forward arc cannot reach the goal:
+    /// a wide deflection angle whose distance sits inside the minimum turn
+    /// radius. Giants that keep stepping along the arc only ever circle the
+    /// prize, so they stop, turn square and then set out. None means the arc
+    /// reaches the goal and normal steering should continue.
+    fn pivot_heading(&self, actor: &Giant, goal: Vector3, speed: f32) -> Option<Vector3> {
+        if actor.human {
+            return None;
+        }
+        let position = actor.body.get_global_position();
+        let approach = horizontal(goal - position);
+        if approach.length_squared() < 0.0001 {
+            return None;
+        }
+        let heading = Vector3::FORWARD.rotated(Vector3::UP, actor.body.get_rotation().y);
+        let turn_heading = approach.normalized_or_zero();
+        let alignment = heading.dot(turn_heading).clamp(-1.0, 1.0);
+        if alignment >= 0.65 {
+            return None;
+        }
+        let turn_radius = speed * giant_arc_speed_multiplier(alignment)
+            / (giant_yaw_rate(actor.scale) * steering_pace(self.settings.giant_speed));
+        ai::needs_close_pivot(approach, heading, turn_radius).then_some(turn_heading)
     }
 
     /// Scores the five intents 0–100 and keeps the current one with a +13
@@ -4274,13 +4430,14 @@ impl HarborRound {
             }
         };
         let local_range = 48.0;
+        let fresh = |index: usize| !actor.memory.is_abandoned(Giant::building_watch_id(index));
         let local_pool: Vec<usize> = self
             .target_grid
             .near(position, local_range)
-            .filter(|&i| standing(i) && distance(i) <= local_range * local_range)
+            .filter(|&i| standing(i) && fresh(i) && distance(i) <= local_range * local_range)
             .collect();
         let global_pool: Vec<usize> = (0..self.targets.len())
-            .filter(|&i| standing(i))
+            .filter(|&i| standing(i) && fresh(i))
             .collect();
         actor.building_target =
             pick(&local_pool).or_else(|| pick(&global_pool));
@@ -4561,18 +4718,38 @@ impl HarborRound {
         if !self.can_crush_buildings(actor) {
             return;
         }
-        let radius = GIANT_RADIUS * actor.scale;
+        // Walk-crush contact zone: the two shoe soles (planted + in-flight) plus a
+        // slim shin disc between them. The broad body capsule would crush facades
+        // the giant merely brushes with an arm, so it never gates this pass.
+        let shin = GIANT_SHIN_RADIUS * actor.scale;
+        let sole_bounds = [
+            actor.last_footfall.as_ref().map(|sole| sole.bounds()),
+            actor.footfall.as_ref().map(|step| step.sole.bounds()),
+        ]
+        .into_iter()
+        .fold(0.0_f32, |best, bound| best.max(bound.unwrap_or(0.0)));
+        let reaches_footprint = |target: &Target| -> bool {
+            target.footprint.touches(position, shin)
+                || actor
+                    .last_footfall
+                    .as_ref()
+                    .is_some_and(|sole| sole.touches(target.footprint))
+                || actor
+                    .footfall
+                    .as_ref()
+                    .is_some_and(|step| step.sole.touches(target.footprint))
+        };
         let rebuild_at = self.building_rebuild_time();
         let mut any = false;
         let indices: Vec<usize> = self
             .target_grid
-            .near(position, radius)
+            .near(position, shin + sole_bounds + 1.0)
             .filter(|&index| {
                 let target = &self.targets[index];
                 target.footprint.building
                     && !target.grabbed
                     && target.integrity.blocks()
-                    && target.footprint.touches(position, radius)
+                    && reaches_footprint(target)
             })
             .collect();
         for index in indices {
@@ -4606,10 +4783,11 @@ impl HarborRound {
         if any {
             actor.replan_in = 0.0;
             self.refresh_damage_targets(actor);
+            let contact_span = shin + sole_bounds * 0.5;
             let area = ImpactArea {
                 center: position,
                 yaw: actor.body.get_rotation().y,
-                radii: Vector2::splat(radius),
+                radii: Vector2::splat(contact_span),
             };
             self.show_impact(area, true, true, actor.scale.min(1.0));
         }

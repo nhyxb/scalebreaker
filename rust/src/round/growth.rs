@@ -16,6 +16,9 @@ const GIANT_PASS_HEIGHT_RATIO: f32 = 3.0;
 /// approach instead of starting on top of each other or on opposite corners.
 const BRAWL_OPENING_MIN: f32 = 60.0;
 const BRAWL_OPENING_MAX: f32 = 100.0;
+/// Cap on redraws in `random_brawl_start` so an extreme upper height cannot
+/// wedge the round opening in a loop of full spawn scans.
+const BRAWL_DRAW_ATTEMPTS: u32 = 8;
 /// A trailing brawl attacker's kill coin is worth up to +60% versus the leader's.
 const BRAWL_CATCH_UP_BONUS: f32 = 0.6;
 const COIN_RADAR_FADE_RANGE: f32 = 110.0;
@@ -748,16 +751,18 @@ impl HarborRound {
             return self.growth_spawn_position(scale, None);
         }
         let clear = self.giant_spawn_safety(scale);
+        // The cheap distance band runs first: only the handful of points inside the
+        // 60–100 m opening band pay for the collision probe, not the whole grid.
         let candidates: Vec<_> = self
             .spawn_points
             .iter()
             .copied()
             .chain(self.open_ground_points(12.0))
-            .filter(|point| clear(*point, true))
             .filter(|&point| {
                 let distance = nearest_giant_distance_sq(point, &living).sqrt();
                 (BRAWL_OPENING_MIN..=BRAWL_OPENING_MAX).contains(&distance)
             })
+            .filter(|point| clear(*point, true))
             .collect();
         let roll = godot::global::randf();
         if !candidates.is_empty() {
@@ -775,7 +780,15 @@ impl HarborRound {
             .max(minimum)
             .min(self.world_limit / GIANT_RADIUS);
         let mut minimum_fits = false;
+        // Each failed draw shrinks the range by at least the drawn height, but an
+        // extreme upper bound could otherwise redraw many times; every draw costs a
+        // spawn scan, so cap the retries and fall back instead of wedging the opening.
+        let mut attempts = 0;
         while minimum <= maximum {
+            attempts += 1;
+            if attempts > BRAWL_DRAW_ATTEMPTS {
+                break;
+            }
             let scale = random_range(minimum.into(), maximum.into());
             if let Some(point) = self.brawl_opening_position(scale) {
                 return Some((point, scale));
@@ -1804,11 +1817,28 @@ impl HarborRound {
                 if rival.health_fraction == 0.0 || rival.grabbed {
                     continue;
                 }
+                // Size suppression: a smaller giant cannot hurt a larger one by
+                // walking or heavy-stepping over it; only a strictly bigger
+                // attacker's soles land with enough weight to matter.
+                if strike.method == DefeatMethod::Step
+                    && rival.scale > attacker.scale * (1.0 + 1.0e-4)
+                {
+                    continue;
+                }
                 let point = rival.body.get_global_position();
                 let tolerance = (0.04 * strike.height).clamp(0.003, 0.25);
                 let center = strike.area.center();
                 let vertical_reach = if strike.method == DefeatMethod::Step { 0.0 } else { strike.height };
-                if strike.area.reaches(point, self.actor_radius(rival))
+                // A heavy step connects at shin level: clearing against the victim's
+                // broad body capsule would score soles landing in thin air beside the
+                // legs, so the contact zone is the ankles and lower legs instead.
+                let step_hit = strike.method == DefeatMethod::Step;
+                let clearance = if step_hit {
+                    GIANT_SHIN_RADIUS * rival.scale
+                } else {
+                    self.actor_radius(rival)
+                };
+                if strike.area.reaches(point, clearance)
                     && overlaps_height(
                         point.y,
                         target_height,
@@ -2117,10 +2147,19 @@ impl HarborRound {
         };
 
         let local_limit_sq = LOCAL_COIN_SEARCH * LOCAL_COIN_SEARCH;
-        let mut nearest_coin: Option<(f32, Vector3)> = None;
-        let mut local_coins: Vec<(f32, Vector3, CoinTier)> = Vec::with_capacity(8);
+        let mut nearest_coin: Option<(f32, Vector3, i64)> = None;
+        let mut local_coins: Vec<(f32, Vector3, CoinTier, i64)> = Vec::with_capacity(8);
         for coin in &self.coins.coins {
             let point = coin.position;
+            // Coins the forager already gave up on (unreachable for seconds) stay
+            // blacklisted until their TTL expires so the loop cannot restart on them.
+            if !actor.human
+                && actor
+                    .memory
+                    .is_abandoned(coin.node.instance_id().to_i64())
+            {
+                continue;
+            }
             if (point.y - position.y).abs() > 3.0 {
                 continue;
             }
@@ -2149,27 +2188,28 @@ impl HarborRound {
                 threat_at(point),
                 personality.risk01(),
             );
-            if nearest_coin.is_none_or(|(best, _)| utility > best) {
-                nearest_coin = Some((utility, point));
+            if nearest_coin.is_none_or(|(best, _, _)| utility > best) {
+                nearest_coin = Some((utility, point, coin.node.instance_id().to_i64()));
             }
             if dist_sq <= local_limit_sq {
                 let tier = coin.tier;
+                let coin_id = coin.node.instance_id().to_i64();
                 if local_coins.len() < 8 {
-                    local_coins.push((dist_sq, point, tier));
-                } else if let Some((slot, &(worst, _, _))) = local_coins
+                    local_coins.push((dist_sq, point, tier, coin_id));
+                } else if let Some((slot, &(worst, _, _, _))) = local_coins
                     .iter()
                     .enumerate()
                     .max_by(|a, b| a.1 .0.total_cmp(&b.1 .0))
                     && dist_sq < worst
                 {
-                    local_coins[slot] = (dist_sq, point, tier);
+                    local_coins[slot] = (dist_sq, point, tier, coin_id);
                 }
             }
         }
 
         let direct = local_coins
             .into_iter()
-            .filter_map(|(dist_sq, point, tier)| {
+            .filter_map(|(dist_sq, point, tier, coin_id)| {
                 if !self.clear_ground_path(position, point, radius, crush_buildings) {
                     return None;
                 }
@@ -2183,21 +2223,24 @@ impl HarborRound {
                     threat_at(point),
                     personality.risk01(),
                 );
-                Some((direction, utility, distance))
+                Some((direction, utility, distance, point, coin_id))
             })
-            .filter(|(_, utility, _)| *utility > 4.0)
+            .filter(|(_, utility, _, _, _)| *utility > 4.0)
             .max_by(|a, b| {
                 a.1.total_cmp(&b.1)
                     .then_with(|| b.2.total_cmp(&a.2))
             })
-            .map(|(dir, _, _)| dir);
+            .map(|(dir, _, _, point, coin_id)| (dir, point, coin_id));
 
-        let seek = if let Some(dir) = direct {
+        let mut pivot_point = None;
+        let mut seek = if let Some((dir, point, coin_id)) = direct {
             actor.clear_path();
+            pivot_point = Some((point, coin_id));
             dir
-        } else if let Some((_, goal)) = nearest_coin {
+        } else if let Some((_, goal, coin_id)) = nearest_coin {
             if self.clear_ground_path(position, goal, radius, crush_buildings) {
                 actor.clear_path();
+                pivot_point = Some((goal, coin_id));
                 horizontal(goal - position).normalized_or_zero()
             } else {
                 actor.replan_in -= dt;
@@ -2242,6 +2285,34 @@ impl HarborRound {
             horizontal(self.wander_goal(actor, position, radius, speed) - position)
                 .normalized_or_zero()
         };
+        // Circling cure for coins: pivoting in place counts as progress, but a
+        // coin that stayed out of reach for seconds while walking is abandoned
+        // for a fresh forward goal instead of being chased around the block.
+        if !actor.human {
+            if let Some((point, coin_id)) = pivot_point {
+                // Gaze dips toward the coin being hunted.
+                actor.gaze_point = Some(point + Vector3::UP * 1.5);
+                if self.pivot_heading(actor, point, speed).is_some() {
+                    // Pause the stuck timer while the standing turn squares up.
+                    actor.approach_watch = None;
+                    actor.pivot_goal = Some(point);
+                } else if actor.watch_goal(coin_id, horizontal(point - position).length(), dt) {
+                    actor.memory.note_abandoned(coin_id);
+                    actor.approach_watch = None;
+                    actor.pivot_goal = None;
+                    actor.gaze_point = None;
+                    actor.clear_path();
+                    seek = horizontal(self.wander_goal(actor, position, radius, speed) - position)
+                        .normalized_or_zero();
+                } else {
+                    actor.pivot_goal = Some(point);
+                }
+            } else {
+                actor.pivot_goal = None;
+            }
+        } else {
+            actor.pivot_goal = None;
+        }
         [
             0.0,
             0.52,

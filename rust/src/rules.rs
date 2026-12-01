@@ -9,6 +9,10 @@ pub const GIANT_BACKWARD_MULT: f32 = 0.74;
 pub const HUMAN_BACKWARD_MULT: f32 = 0.60;
 pub const GIANT_RADIUS: f32 = 2.9;
 pub const GIANT_START_HEIGHT: f32 = 25.2;
+/// Lower-leg contact span at body scale 1 (ankles plus the gap between the
+/// feet), used by heavy steps and walk-crush so hits land on the visible
+/// shins instead of the broad body capsule. Scaled by the giant's scale.
+pub const GIANT_SHIN_RADIUS: f32 = 1.0;
 pub const GIANT_DEFAULT_MAX_HEIGHT: f32 = 500.0;
 pub const GIANT_GROWTH: f32 = 1.10;
 pub const GROWTH_REFERENCE_HEIGHT: f32 = 0.01;

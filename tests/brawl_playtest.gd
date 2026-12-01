@@ -442,15 +442,30 @@ func _check_upward_footfall_damage() -> void:
 	giant.position = OPEN_STREET
 	rival.position = Vector3(-100, 0.02, 100)
 	await _ticks(12)
+	# Size suppression: a smaller giant cannot hurt a bigger one even by landing
+	# the sole directly on top of it — steps only work downward.
 	var landed := await FootfallFixture.land(round, func(gait: Dictionary) -> void:
 		FootfallFixture.place_under(rival, gait))
 	var after := float(round.growth_actors()[1].health)
-	_check(not landed.is_empty() and after < starting_health and after > 0.0,
-			"A sole overlap damages a taller enemy")
+	_check(not landed.is_empty() and is_equal_approx(after, starting_health),
+			"A smaller giant's sole overlap leaves a taller enemy unharmed")
 	rival.position = Vector3(-100, 0.02, 100)
 	await _ticks(45)
 	_check(is_equal_approx(round.growth_actors()[1].health, after),
-			"One heavy landing does not damage a taller enemy again while planted")
+			"A smaller giant's heavy landing never damages a taller enemy while planted")
+
+	# Downward steps still land: a bigger giant's sole damages a smaller rival.
+	round.debug_resize_giant(0, 40.0)
+	round.debug_resize_giant(1, 18.0)
+	await _ticks(6)
+	var small_health: float = round.growth_actors()[1].health
+	giant.position = OPEN_STREET
+	rival.position = Vector3(-100, 0.02, 100)
+	await _ticks(12)
+	var dropped := await FootfallFixture.land(round, func(gait: Dictionary) -> void:
+		FootfallFixture.place_under(rival, gait))
+	_check(not dropped.is_empty() and float(round.growth_actors()[1].health) < small_health,
+			"A bigger giant's sole overlap damages a smaller enemy")
 
 func _check_ai_attack_ranges() -> void:
 	for ratio: float in [0.075, 0.4, 0.5, 1.0, 2.0]:

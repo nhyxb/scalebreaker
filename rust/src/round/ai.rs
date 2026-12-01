@@ -265,7 +265,14 @@ pub(super) struct CombatMemory {
     /// Recent footfall/sit/combat locations to avoid while foraging
     /// (position, radius, TTL).
     pub danger_zones: Vec<(Vector3, f32, f32)>,
+    /// Targets abandoned because the approach made no progress for seconds
+    /// (goal id, TTL). Targeting keeps ignoring them until the TTL expires,
+    /// so a giant never loops forever on an unreachable prize.
+    pub abandoned: Vec<(i64, f32)>,
 }
+
+/// How long an abandoned goal stays blacklisted in the targeting memory.
+const ABANDONED_TTL: f32 = 8.0;
 
 impl CombatMemory {
     fn expire(entry: &mut Option<(Vector3, f32)>, dt: f32) {
@@ -296,6 +303,10 @@ impl CombatMemory {
                 *left > 0.0
             });
         self.danger_zones.retain_mut(|(_, _, left)| {
+            *left -= dt;
+            *left > 0.0
+        });
+        self.abandoned.retain_mut(|(_, left)| {
             *left -= dt;
             *left > 0.0
         });
@@ -330,6 +341,22 @@ impl CombatMemory {
         if self.danger_zones.len() > MAX_ZONES {
             self.danger_zones.remove(0);
         }
+    }
+
+    /// Blacklists a goal whose approach made no progress; `is_abandoned`
+    /// keeps targeting away from it until `ABANDONED_TTL` runs out.
+    pub fn note_abandoned(&mut self, id: i64) {
+        const MAX_ABANDONED: usize = 8;
+        self.abandoned.retain(|&(seen, _)| seen != id);
+        self.abandoned.push((id, ABANDONED_TTL));
+        if self.abandoned.len() > MAX_ABANDONED {
+            self.abandoned.remove(0);
+        }
+    }
+
+    /// Whether a goal id is still blacklisted by a recent abandon.
+    pub fn is_abandoned(&self, id: i64) -> bool {
+        self.abandoned.iter().any(|&(seen, _)| seen == id)
     }
 
     /// Whether an escape heading falls inside a recently failed direction.
