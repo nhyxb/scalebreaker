@@ -294,11 +294,6 @@ impl GameSettings {
         let growth = default.growth;
         let brawl = default.brawl;
         let sit = default.sit;
-        let legacy_growth_rate = values
-            .get("growth_rate")
-            .and_then(|value| settings_number(&value))
-            .map(|value| value as f32)
-            .filter(|value| value.is_finite() && *value >= 0.0);
         let flag = |key: &str, fallback| {
             values
                 .get(key)
@@ -371,28 +366,19 @@ impl GameSettings {
                 coin_count: read("coin_count", growth.coin_count as f64, count).round() as usize,
                 coin_interval: read("coin_interval", growth.coin_interval.into(), nonnegative)
                     as f32,
-                // Legacy coin_growth_rate/building_growth_rate (and the even older
-                // shared growth_rate) migrate into the score-rate knobs.
+                // Score knobs are read straight from their own keys. The retired
+                // coin_growth_rate / building_growth_rate / growth_rate options meant a
+                // growth multiplier, not a score rate, so they are dropped instead of
+                // being folded into the new knobs; a save that only carries them opens
+                // with the default 1.0 rate.
                 coin_score_rate: read(
                     "coin_score_rate",
-                    values
-                        .get("coin_growth_rate")
-                        .and_then(|value| settings_number(&value))
-                        .filter(|value| *value >= 0.0)
-                        .or(legacy_growth_rate.map(f64::from))
-                        .unwrap_or(growth.coin_score_rate.into())
-                        .into(),
+                    growth.coin_score_rate.into(),
                     nonnegative,
                 ) as f32,
                 building_score_rate: read(
                     "building_score_rate",
-                    values
-                        .get("building_growth_rate")
-                        .and_then(|value| settings_number(&value))
-                        .filter(|value| *value >= 0.0)
-                        .or(legacy_growth_rate.map(f64::from))
-                        .unwrap_or(growth.building_score_rate.into())
-                        .into(),
+                    growth.building_score_rate.into(),
                     nonnegative,
                 ) as f32,
                 base_health: read("base_health", growth.base_health.into(), positive) as f32,

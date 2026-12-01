@@ -384,44 +384,72 @@ func _box_proxy() -> ArrayMesh:
 	return merge_parts(parts, Transform3D(), true)
 
 
-## Flat, haphazard rubble: a low ground pad plus tilted slabs, chunks and long
-## beams poking out of the pile — never the old smooth cone mound. Peaks stay
-## near unit 0.6 so `_refill_ruins` can match the visual height to the
-## walkable ruin-floor heightmap.
+## Flat, haphazard rubble: overlapping low debris slabs, chunks and long beams
+## poking out of the pile — never the old smooth cone mound, and never a flat
+## square plate under it. Every piece stays inside the inscribed circle of the
+## original footprint (unit radius 0.5), so the pile keeps a ragged silhouette
+## and never spills onto the street. Peaks stay near unit 0.6 so `_refill_ruins`
+## can match the visual height to the walkable ruin-floor heightmap.
 func _rubble_proxy() -> ArrayMesh:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 20261125
 	var parts: Array = []
 	var material := StandardMaterial3D.new()
 	material.albedo_color = Color(1.0, 1.0, 1.0)
-	# Low base pad covering most of the footprint.
-	var pad := BoxMesh.new()
-	pad.material = material
-	pad.size = Vector3(1.0, 0.14, 1.0)
-	parts.append([pad, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.07, 0.0))])
+	# Lower blanket: wide, flat slabs at varied yaws. The union is lumpy and
+	# rounded off; the old 1 x 1 pad instead gave the pile a hard right-angled
+	# square edge that read as a plate sitting on the road.
+	for i in 10:
+		var slab := BoxMesh.new()
+		slab.material = material
+		var width := rng.randf_range(0.34, 0.62)
+		var depth := rng.randf_range(0.30, 0.58)
+		slab.size = Vector3(width, rng.randf_range(0.06, 0.15), depth)
+		var basis := Basis(Vector3.UP, rng.randf_range(0.0, TAU)) \
+				* Basis(Vector3.RIGHT, rng.randf_range(-0.09, 0.09)) \
+				* Basis(Vector3.BACK, rng.randf_range(-0.09, 0.09))
+		# Keep the rotated slab's outer corner inside the base square.
+		var room := maxf(0.5 - Vector2(width, depth).length() * 0.5, 0.0)
+		var angle := TAU * float(i) / 10.0 + rng.randf_range(-0.5, 0.5)
+		var radius := rng.randf_range(0.0, room)
+		var pos := Vector3(cos(angle) * radius, slab.size.y * 0.5, sin(angle) * radius)
+		parts.append([slab, Transform3D(basis, pos)])
 	# Scattered tilted chunks with random rotation and scale.
-	for i in 11:
+	for i in 10:
 		var chunk := BoxMesh.new()
 		chunk.material = material
-		var size := Vector3(rng.randf_range(0.18, 0.50), rng.randf_range(0.10, 0.34),
-				rng.randf_range(0.18, 0.50))
-		chunk.size = size
-		var angle := TAU * float(i) / 11.0 + rng.randf_range(-0.4, 0.4)
-		var radius := rng.randf_range(0.04, 0.40)
+		var span := Vector2(rng.randf_range(0.16, 0.40), rng.randf_range(0.16, 0.38))
+		chunk.size = Vector3(span.x, rng.randf_range(0.10, 0.30), span.y)
+		var angle := TAU * float(i) / 10.0 + rng.randf_range(-0.4, 0.4)
+		var room := maxf(0.5 - span.length() * 0.5, 0.0)
+		var radius := rng.randf_range(0.02, room)
 		var basis := Basis(Vector3.UP, rng.randf_range(0.0, TAU)) \
 				* Basis(Vector3.RIGHT, rng.randf_range(-0.5, 0.5)) \
 				* Basis(Vector3.BACK, rng.randf_range(-0.4, 0.4))
 		var pos := Vector3(cos(angle) * radius,
-				size.y * rng.randf_range(0.28, 0.5), sin(angle) * radius)
+				chunk.size.y * rng.randf_range(0.28, 0.55), sin(angle) * radius)
 		parts.append([chunk, Transform3D(basis, pos)])
-	# A few long beams sticking out of the pile.
+	# A few low mounds keep the centre reading as a heaped pile against the
+	# walkable ruin floor, still short of the unit-0.6 peak.
 	for i in 3:
+		var mound := BoxMesh.new()
+		mound.material = material
+		mound.size = Vector3(rng.randf_range(0.28, 0.44), rng.randf_range(0.24, 0.34),
+				rng.randf_range(0.28, 0.44))
+		var angle := TAU * float(i) / 3.0 + rng.randf_range(-0.3, 0.3)
+		var basis := Basis(Vector3.UP, rng.randf_range(0.0, TAU)) \
+				* Basis(Vector3.RIGHT, rng.randf_range(-0.24, 0.24)) \
+				* Basis(Vector3.BACK, rng.randf_range(-0.20, 0.20))
+		var pos := Vector3(cos(angle) * 0.09, mound.size.y * 0.5, sin(angle) * 0.09)
+		parts.append([mound, Transform3D(basis, pos)])
+	# A few long beams sticking out of the pile.
+	for i in 4:
 		var beam := BoxMesh.new()
 		beam.material = material
-		beam.size = Vector3(rng.randf_range(0.55, 0.9), 0.09, 0.14)
+		beam.size = Vector3(rng.randf_range(0.42, 0.72), 0.08, 0.12)
 		var angle := rng.randf_range(0.0, TAU)
 		var basis := Basis(Vector3.UP, angle) * Basis(Vector3.BACK, rng.randf_range(-0.28, 0.28))
-		var pos := Vector3(cos(angle) * 0.2, rng.randf_range(0.10, 0.28), sin(angle) * 0.2)
+		var pos := Vector3(cos(angle) * 0.14, rng.randf_range(0.10, 0.30), sin(angle) * 0.14)
 		parts.append([beam, Transform3D(basis, pos)])
 	var mesh := merge_parts(parts, Transform3D(), true)
 	var tint := StandardMaterial3D.new()

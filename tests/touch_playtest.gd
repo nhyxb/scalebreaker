@@ -57,6 +57,7 @@ func _run() -> void:
 	await _test_giant(false)
 	await _test_giant(true)
 	await _test_growth_ranking()
+	await _test_ladder_hud()
 	await _test_observation()
 	await _test_hand_buttons()
 	await _test_observer_defeat_feed()
@@ -156,6 +157,19 @@ func _test_giant(growth: bool) -> void:
 				"The giant touch joystick walks and lands heavy footsteps while looking")
 	_tap(14, _button("_pause_rect"))
 	_check(_game.get_screen() == "paused", "pause button works with other fingers held")
+
+
+func _test_ladder_hud() -> void:
+	var growth: Dictionary = _game.default_mode_settings(1)
+	growth.merge({"giant_count": 1, "giant_height": 100.0, "coin_count": 0,
+			"npc_initial": 0, "npc_respawn": false, "random_start": false}, true)
+	_game.save_all_mode_settings(_game.get_mode_settings(0), growth, _game.get_mode_settings(2))
+	_game.start_growth()
+	await _ticks(5)
+	var label: Label = _view.get("_growth_coins")
+	_check(label.visible and label.text == "分数 35 / 90 · 下一档 250.00 米",
+			"Touch HUD shows the score against the next tier target without a doubled metre unit")
+	_game.show_menu()
 
 
 func _test_growth_ranking() -> void:

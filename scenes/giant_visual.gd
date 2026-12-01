@@ -1336,10 +1336,15 @@ func heavy_step_preview() -> Dictionary:
 	center.y = _foot_ground_height(center)
 	var area := _sole_payload(leg, center, yaw)
 	var pose := _skeleton.get_bone_global_pose(leg.foot)
+	var swing_now := _source_sole_world(leg, pose)
 	area["eta"] = maxf(eta, 0.0)
 	area["progress"] = progress
 	area["locked"] = locked
-	area["lift"] = maxf(_source_sole_world(leg, pose).y - center.y, 0.0)
+	area["lift"] = maxf(swing_now.y - center.y, 0.0)
+	# Live shoe position of the swinging leg, at its real height. Walk-crush uses it
+	# so a foot sweeping low through a facade still breaks it, while a foot lifted
+	# clear over the roof below touches nothing.
+	area["swing_now"] = _sole_payload(leg, swing_now, yaw)
 	return area
 
 

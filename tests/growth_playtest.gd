@@ -58,6 +58,7 @@ func _run() -> void:
 	await _human_stage_movement()
 	await _stage_rewards_and_hazards()
 	await _random_opening_stage()
+	await _opening_score_alignment()
 	_giant_skins()
 	await _distant_silhouettes()
 	await _palm_tabletop_through_transformation()
@@ -376,8 +377,10 @@ func _split_growth_rates() -> void:
 	building = match_round.get_node("District/Targets/CircularStadium")
 	await FootfallFixture.strike_building(match_round, building, 0.0)
 	await _ticks(55)
+	# A 40 m opening already sits on the first giant tier, so it starts on that
+	# tier's 10-point threshold and the demolition adds only its own 0.25.
 	_check(match_round.snapshot().giant_destroyed == 1
-			and is_equal_approx(float(match_round.snapshot().score), 0.25)
+			and is_equal_approx(float(match_round.snapshot().score), 10.25)
 			and is_equal_approx(match_round.snapshot().giant_height, 40.0),
 			"One-hit footfall demolition pays the building score rate and does not jump tiers early")
 	_game.show_menu()
@@ -401,29 +404,27 @@ func _split_growth_rates() -> void:
 			"Hand grab-crush demolition pays the building score rate without nudging the body directly")
 	_game.show_menu()
 
-	var legacy_path := "%s.legacy_growth" % _game.settings_path
-	var legacy := ConfigFile.new()
-	legacy.set_value("settings", "growth", {"growth_rate": 0.35})
-	legacy.save(legacy_path)
-	var reloaded := (load("res://scenes/main.tscn") as PackedScene).instantiate()
-	reloaded.settings_path = legacy_path
-	root.add_child(reloaded)
-	var migrated: Dictionary = reloaded.get_mode_settings(1)
-	_check(is_equal_approx(migrated.coin_score_rate, 0.35)
-			and is_equal_approx(migrated.building_score_rate, 0.35)
-			and not migrated.has("growth_rate"),
-			"A legacy growth_rate setting migrates cleanly into both score-rate knobs")
-	reloaded.save_all_mode_settings(reloaded.get_mode_settings(0), migrated, reloaded.get_mode_settings(2))
-	var resaved := ConfigFile.new()
-	resaved.load(legacy_path)
-	var saved_migrated: Dictionary = resaved.get_value("settings", "growth", {})
-	_check(is_equal_approx(saved_migrated.get("coin_score_rate", 0.0), 0.35)
-			and is_equal_approx(saved_migrated.get("building_score_rate", 0.0), 0.35)
-			and not saved_migrated.has("growth_rate"),
-			"Re-saving a migrated growth profile persists the score-rate keys and removes legacy growth_rate")
-	reloaded.queue_free()
-	DirAccess.remove_absolute(legacy_path)
-	await process_frame
+	# Retired growth multipliers are not folded into the score knobs: a save that only
+	# carries them opens on the default 1.0 rates instead of inheriting a stale 0.35.
+	for legacy_rates: Dictionary in [
+			{"coin_growth_rate": 0.35, "building_growth_rate": 0.35},
+			{"growth_rate": 0.35},
+			{"coin_growth_rate": 0.02, "building_growth_rate": 1.0, "growth_rate": 0.02}]:
+		var legacy_path := "%s.legacy_growth" % _game.settings_path
+		var legacy := ConfigFile.new()
+		legacy.set_value("settings", "growth", legacy_rates)
+		legacy.save(legacy_path)
+		var reloaded := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+		reloaded.settings_path = legacy_path
+		root.add_child(reloaded)
+		var migrated: Dictionary = reloaded.get_mode_settings(1)
+		_check(is_equal_approx(migrated.coin_score_rate, 1.0)
+				and is_equal_approx(migrated.building_score_rate, 1.0)
+				and not migrated.has("growth_rate") and not migrated.has("coin_growth_rate"),
+				"Retired growth-rate save keys %s fall back to the 1.0 score rates" % [legacy_rates])
+		reloaded.queue_free()
+		DirAccess.remove_absolute(legacy_path)
+		await process_frame
 
 
 func _coin_lifecycle() -> void:
@@ -1388,6 +1389,30 @@ func _random_start_and_height_bands() -> void:
 	rival.position = OPEN_STREET + Vector3.FORWARD * 12.0
 	await _ticks(3)
 	_check(not health_bar.visible, "A distant rival hides its world health bar")
+	_game.show_menu()
+
+
+func _opening_score_alignment() -> void:
+	# A round that opens already inside a ladder tier starts on that tier's threshold
+	# score, never at 0 with the skipped tiers still to grind.
+	for probe: Array in [[25.2, 0.0, 10.0, 40.0], [100.0, 35.0, 90.0, 250.0],
+			[250.0, 90.0, 190.0, 500.0]]:
+		_start({"giant_height": probe[0], "giant_count": 1, "coin_count": 0,
+				"random_start": false})
+		var current := _round()
+		await _ticks(4)
+		var state: Dictionary = current.snapshot()
+		_check(is_equal_approx(float(state.score), probe[1])
+				and is_equal_approx(float(state.next_tier_score), probe[2])
+				and is_equal_approx(float(state.next_tier_height), probe[3]),
+				"A %.1f m opening starts on the %s-point tier threshold" % [probe[0], probe[1]])
+		if is_equal_approx(probe[0], 100.0):
+			_check(is_equal_approx(float(state.ladder_progress), 0.0),
+					"A 100 m opening fills the ladder from its own threshold, not from zero")
+			var label: Label = _game.get_node("Interface").get("_growth_coins")
+			_check(label.text == "分数 35 / 90 · 下一档 250.00 米"
+					and not label.text.ends_with("米 米"),
+					"The giant HUD shows score against the tier target without a doubled metre unit")
 	_game.show_menu()
 
 

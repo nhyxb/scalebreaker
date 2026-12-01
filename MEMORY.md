@@ -13,6 +13,15 @@
 - **大乱斗**：开局第二座位走 `brawl_opening_position`（距第一名 60–100 m，紧凑地图回退）；复活窗口 `respawn_min_height = 15`～`respawn_max_height = 30`；击倒币落在被击倒者附近（`brawl_drop_position`），落后方最多 +60 %（`BRAWL_CATCH_UP_BONUS`）。
 - **成长阶段默认收益（2026-11-30 改分数制）**：金币按面值（普通 1 / 高级 2.5 / 极危 5）× `coin_score_rate`、每拆一栋 + `building_score_rate`、击倒按受害者档位给 `LADDER_KILL_AWARDS`；攒满 `LADDER_SCORES = [0, 10, 35, 90, 190]` 跃迁到 `LADDER_HEIGHTS = [1.8, 40, 100, 250, 500]` 米。百分比成长与 `height_bands` 分档已删除。**成长模式地图币只在还有未变身的人类时补刷**（`update_map_coins` 的 `has_humans` 门），巨人开局不会自动铺币——写测试时别再假设巨人开局场上有币。
 
+## 拆楼/落脚/分值（2026-12-01 实施，长期生效）
+
+- **走路拆楼只认鞋底。** `rust/src/round.rs::crush_touched_buildings()` 没有任何身体圆柱：接触只取已落地鞋底 `last_footfall`、摆动脚落点 `footfall.sole`、摆动脚当前真实位置 `footfall.swing`（`giant_visual.gd::heavy_step_preview()` 的 `swing_now`）。`Footfall::crushes()` 先做高度校验（屋顶不低于鞋底平面 2 % 身高、基底不高于脚踝 30 % 身高），再做鞋底轮廓 / `GIANT_SHIN_RADIUS` 小腿圆平面相交。**不要再把 `position + GIANT_RADIUS * scale` 加回走路判定**，那会让两腿之间与抬脚高过屋顶的楼无故倒塌。比巨人步幅还小的小地块可能被整只脚跨过去（真实语义），`tests/footfall_fixture.gd` 的走路站位按首步落点 8.85 身高倍后撤来命中地块。
+- **落脚特效裁剪随身高。** `scenes/round_effects.gd::footfall_reach(height) = maxf(175, height * 4.5)`，玩家自身落脚（`is_player`）完全不裁剪；扬尘尺寸上限 `maxf(9.0, sole * 1.1)`、水花 `maxf(7.5, base_r * 0.7)`。别再写死 175 m / 9 m 上限。
+- **旧增长倍率键不再迁移。** `coin_growth_rate` / `building_growth_rate` / `growth_rate` 已退休，`*_score_rate` 只读自己的键，缺失即 1.0。旧档里的小倍率不会被当成低分值。
+- **开局分数对齐档位门槛。** `seed_ladder_score()` 把开局已成巨人的座位分数直接设成 `LADDER_SCORES[tier]`（40 m→10、100 m→35、250 m→90、500 m→190），人类开局仍 0；写测试别假设「巨人开局 0 分」。
+- **HUD 分数线**：桌面与触屏共用 `Interface._ladder_line()`，格式 `分数 35 / 90 · 下一档 250.00 米`；`_format_height()` 自带「米/厘米」，拼接时不要再补单位。
+- **废墟无底板**：`district_batches.gd::_rubble_proxy()` 是碎石堆，所有碎块限制在基底内切圆（unit 0.5）内，峰值约 unit 0.6；`playtest.gd` 有「无方形底板 / 不出基底」几何回归。
+
 ## 模式集合：只有沙盒／成长／大乱斗（2026-11-29 确认）
 
 - 「人类撤离」模式已整体移除：`Mode::Human`、`PlayerRole::Evacuee`、`Outcome`、`RoundState`（生命/体力/`sprint`/`check_exit`）、`EXIT_RADIUS`、`HarborRound.human`/`evacuating_human()`/`evacuee_position`、`show_exit()`、`sprint` 输入动作、撤离 HUD（血条/体力条/`EvacCompass`/`evacuated`・`lost` 模态）、`stamina_empty`/`evac_victory`/`evac_lost` 音效、`district.tscn::Evacuation` 与 `round.tscn::Human` 节点全部删除。**模式索引固定为沙盒 0 / 成长 1 / 大乱斗 2，`ALL_MODES = [0,1,2]`**；写测试或新设置项时不要再用 3 或旧索引 1（旧索引 1 曾是沙盒）。

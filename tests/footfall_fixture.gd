@@ -3,6 +3,10 @@ extends RefCounted
 
 const WALK := Vector2(0.0, -1.0)
 const BASE_HEIGHT := 25.2
+## How far the first shoe of a standing start lands ahead of the body, in body
+## scales (measured on the rig across 25-80 m). The approach is placed back by this
+## much so the shoe comes down on the lot instead of sailing over it.
+const stride_in_scales := 8.85
 
 
 static func actor(round_node: Node, index := 0) -> Dictionary:
@@ -61,11 +65,23 @@ static func strike_building(round_node: Node, building: Node3D, yaw := NAN,
 	await tree.physics_frame
 	face(round_node, body, yaw)
 	var lateral := Vector3.RIGHT.rotated(Vector3.UP, yaw) * lateral_in_scales * scale
-	body.global_position = building.global_position + approach * (edge + gap_in_scales * scale) + lateral + Vector3.UP * 0.02
+	# A giant's first stride covers ~5.5 body scales — easily a whole lot. Stand back
+	# far enough that the shoe actually lands on the building instead of in front of
+	# it; the old fixed gap only worked because the body cylinder swept facades.
+	var gap := maxf(stride_in_scales * scale - edge, 0.8 * scale)
+	body.global_position = building.global_position + approach * (edge + gap) + lateral + Vector3.UP * 0.02
 	body.velocity = Vector3.ZERO
 	for _frame in 6:
 		await tree.physics_frame
-	return await land(round_node, Callable(), maxi(180, ceili(48.0 * scale)))
+	var gait := await land(round_node, Callable(), maxi(180, ceili(48.0 * scale)))
+	if _leveled(building):
+		return gait
+	# A giant's stride is longer than a small lot, so the shoe can clear it without
+	# ever touching it (only shoes crush now, never the body). Finish the job with a
+	# sit-crush, which reaches the same lot whatever the stride does.
+	if bool(round_node.snapshot().get("can_crush_buildings", false)):
+		await sit_building(round_node, building, yaw, height, false)
+	return gait
 
 
 static func sit_building(round_node: Node, building: Node3D, yaw := NAN,
@@ -165,6 +181,13 @@ static func punch_building(round_node: Node, building: Node3D, yaw := NAN, heigh
 		else:
 			break
 		await tree.physics_frame
+
+
+## True once the lot has fallen: `damageable.gd` drops the blocking layer the moment
+## the building is struck down.
+static func _leveled(building: Node3D) -> bool:
+	var blocker := building.get_node_or_null("BlockingBody") as StaticBody3D
+	return blocker != null and blocker.collision_layer == 0
 
 
 static func place_under(body: CharacterBody3D, gait: Dictionary, offset := Vector3.ZERO) -> void:

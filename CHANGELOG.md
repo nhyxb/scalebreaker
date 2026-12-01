@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-01（第四轮）— 大体型落脚特效、真实鞋底拆楼、旧存档分值与 HUD 分数线、废墟去底板
+
+- **落脚扬尘/水花不再被 175 m 截断。** `scenes/round_effects.gd::footfall_effect()` 的裁剪距离改为 `maxf(IMPACT_DRAW_DISTANCE, height * 4.5)`（100 m 巨人 450 m、500 m 巨人 2,250 m），玩家自身落脚（`is_player`）完全不裁剪；`_footfall_dust()` 尺寸上限从固定 9 m 放宽为随脚底长度 `maxf(9.0, sole * 1.1)`，`_water_splash()` 同步放宽到 `maxf(7.5, base_r * 0.7)`。500 m 巨人陆地落脚重新可见，踩河面恢复水花。
+- **删掉身体中心隐形推土机。** `rust/src/round.rs::crush_touched_buildings()` 不再用 `position + 半径` 扫倒建筑，走路拆楼只认左右脚：已落地的 `last_footfall`、摆动脚的落点 `footfall.sole`、以及摆动脚**当前真实世界位置** `footfall.swing`（来自 `giant_visual.gd::heavy_step_preview()` 新增的 `swing_now`）。`Footfall::crushes()` 先做高度校验（屋顶不低于脚底平面 2% 身高、基底不高于脚踝 30% 身高），再做鞋底轮廓 / 脚踝小腿圆（`GIANT_SHIN_RADIUS`）的平面相交；两腿之间与抬脚高过屋顶的建筑绝不倒塌。
+- **旧存档不再迁移增长倍率。** `rust/src/settings.rs` 取消 `coin_growth_rate` / `building_growth_rate`（以及更老的 `growth_rate`）→ `*_score_rate` 迁移，只读新键，缺失即用默认 1.0。
+- **开局分数对齐档位门槛。** `round.rs::seed_ladder_score()` 在开局把已成巨人的座位分数设为所在档位的 `LADDER_SCORES[tier]`（40 m→10、100 m→35、250 m→90、500 m→190），不再从 0 分白补前几档；人类开局仍为 0。
+- **HUD 分数线。** `scenes/interface.gd` 桌面与触屏共用 `_ladder_line()`，格式 `分数 35 / 90 · 下一档 250.00 米`；`_format_height()` 自带单位，修掉重复的「米」，目标分直接用快照里已有的 `next_tier_score`。
+- **废墟去方形底板。** `scenes/district_batches.gd::_rubble_proxy()` 删掉 1×1 方形底垫，改为 10 块贴地扁碎石 + 10 块倾斜碎块 + 3 个矮土堆 + 4 根横梁；全部限制在建筑基底内切圆内（不再压到马路），峰值仍在 unit 0.6 附近以匹配可走废墟高度图。
+- **回归。** `playtest.gd` 新增 12 项：裁剪距离随身高、500 m 扬尘与水花、玩家落脚不裁剪、小腿高度带、两腿之间/抬脚高过屋顶不拆、废墟无方形底板且不出基底；`growth_playtest.gd` 增加旧键回退 1.0（三组）与开局分数对齐（25.2/100/250 m）；`touch_playtest.gd` 增加触屏 HUD 分数线。`tests/footfall_fixture.gd` 的走路拆楼站位按实测首步落点（8.85 身高倍）后撤，使真实落脚命中地块。
+- **验证。** `cargo build` / `cargo test`（61 项）通过；`godot --headless` 跑 `playtest.gd`、`growth_playtest.gd`、`touch_playtest.gd` 全绿（最终项数见下轮收口）。视觉未验证（仅 headless 逻辑通过）。
+
+---
+
 ## 2026-11-30（第三轮）— 动态近景半径、倒塌上限、立体脚印与河道/路网细化
 
 - **动态近景半径。** `scenes/district_batches.gd` 把固定的 `NEAR_RADIUS` 改成 `near_radius_for(camera_pos)`：地面 280 m，相机高于 35 m 后按 1.85 m/m 抬高，上限 680 m；`update_for_camera()` / `_refill()` 在平面移动 ≥ 40 m 或半径变化 ≥ 10%（`REFILL_RADIUS_RATIO`）时重排近/远批次，避免升空后近景细节长时间缺失。

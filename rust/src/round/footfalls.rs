@@ -6,6 +6,21 @@ pub(super) fn footfall_reach(scale: f32) -> f32 {
     7.5 * scale
 }
 
+/// A roof deeper than this fraction of the body height below the sole plane sits
+/// under the shoe instead of in front of it, so the foot passes over it.
+const SOLE_LIFT_TOLERANCE: f32 = 0.02;
+/// How far above the sole plane the shin still meets a facade, as a fraction of
+/// the body height (roughly knee height).
+const SHIN_REACH: f32 = 0.30;
+
+/// Vertical half of the walk-crush gate: the building has to meet the leg. A roof
+/// may sit a hair under the sole plane before the shoe simply passes over it, and
+/// a base may sit no higher than knee height above that plane. Pure maths so the
+/// proportions stay unit-testable without the engine.
+fn limb_reaches(sole_y: f32, base: f32, top: f32, height: f32) -> bool {
+    top + height * SOLE_LIFT_TOLERANCE >= sole_y && base <= sole_y + height * SHIN_REACH
+}
+
 #[derive(Clone)]
 pub(super) struct Footfall {
     pub center: Vector3,
@@ -77,6 +92,20 @@ impl Footfall {
         shape.touches(&corners)
     }
 
+    /// Tight walk-crush test for one shoe: the sole outline (or the ankle shin disc of
+    /// radius `shin`) has to overlap the building plan *and* the building has to be tall
+    /// enough to meet the leg. `height` is the giant's body height, so both the tolerance
+    /// band under the sole plane and the shin reach above it keep their proportions.
+    ///
+    /// This is the whole gate for walking demolition: a building between the legs, or one
+    /// whose roof sits well below a sole planted on a taller tower, never qualifies.
+    pub fn crushes(&self, footprint: Footprint, shin: f32, height: f32) -> bool {
+        let base = footprint.transform.origin.y;
+        let top = base + footprint.size.y.abs();
+        limb_reaches(self.center.y, base, top, height)
+            && (footprint.touches(self.center, shin) || self.touches(footprint))
+    }
+
     pub fn set_debug(&self, row: &mut VarDictionary, landed: bool) {
         if landed {
             row.set("last_footfall_center", self.center);
@@ -97,15 +126,23 @@ impl Footfall {
 pub(super) struct FootfallPreview {
     pub sole: Footfall,
     pub eta: f32,
+    /// Where the swinging shoe is *right now*, at its real height. Walk-crush needs
+    /// it because a giant's stride can be longer than a whole lot: the foot breaks
+    /// facades it sweeps through long before it reaches its landing point.
+    pub swing: Option<Footfall>,
 }
 
 impl FootfallPreview {
     pub fn from_script(value: Variant) -> Option<Self> {
         let dict: VarDictionary = value.try_to().ok()?;
         let eta: f32 = dict.get("eta")?.try_to().ok()?;
+        let swing = dict
+            .get("swing_now")
+            .and_then(|value| Footfall::from_script(&value.try_to::<VarDictionary>().ok()?));
         Some(Self {
             sole: Footfall::from_script(&dict)?,
             eta,
+            swing,
         })
     }
 
@@ -222,5 +259,17 @@ mod tests {
         ];
         assert!(sole.touches(&crossing));
         assert!(!sole.touches(&outside));
+    }
+
+    #[test]
+    fn walk_crush_band_keeps_unreached_buildings_standing() {
+        // 25.2 m body: the sole plane may float 0.5 m over a roof, the shin keeps
+        // 7.6 m of reach above it.
+        assert!(limb_reaches(0.0, 0.0, 1.0, 25.2));
+        assert!(limb_reaches(0.0, 7.0, 20.0, 25.2));
+        // A shed whose roof sits below the shoe does not collapse under it.
+        assert!(!limb_reaches(60.0, 0.0, 5.0, 100.0));
+        // An elevated lot above knee height is out of a small giant's reach.
+        assert!(!limb_reaches(0.0, 40.0, 80.0, 25.2));
     }
 }

@@ -60,6 +60,8 @@ func _run() -> void:
 	await _desk_hazards_finger_poke()
 	await _tall_own_camera_shake()
 	await _palm_sandbox_layout()
+	await _large_giant_footfall_effects()
+	await _walk_crush_only_touched_shoes()
 	await _batch_radius_collapse_and_water()
 	_check(_game.get_screen() == "menu", "both modes returned to the title")
 	if FileAccess.file_exists(settings_path):
@@ -1749,6 +1751,29 @@ func _expanded_harbor() -> void:
 	_check(DistrictBatches.HIDDEN_TRANSFORM.basis.get_scale() == Vector3.ZERO
 			and ruins.multimesh.instance_count == 0,
 			"hidden building slots collapse to zero scale and an empty ruin layer has no instance")
+	# The shared ruin mesh is a heap of debris, never a plated square under the pile,
+	# and every piece stays inside the lot it came from.
+	var ruin_mesh := ruins.multimesh.mesh as ArrayMesh
+	var plates := 0
+	var spilled := 0
+	if ruin_mesh != null:
+		var arrays: Array = ruin_mesh.surface_get_arrays(0)
+		var points: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var order: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+		for i in range(0, order.size(), 3):
+			var a := points[order[i]]
+			var b := points[order[i + 1]]
+			var c := points[order[i + 2]]
+			if maxf(absf(a.x), maxf(absf(b.x), absf(c.x))) > 0.531 \
+					or maxf(absf(a.z), maxf(absf(b.z), absf(c.z))) > 0.531:
+				spilled += 1
+			if maxf(a.y, maxf(b.y, c.y)) < 0.03:
+				var area := absf((b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z)) * 0.5
+				if area > 0.22:
+					plates += 1
+	_check(ruin_mesh != null and ruin_mesh.get_surface_count() == 1 and plates == 0,
+			"the rubble mesh keeps no hard square base plate under the pile")
+	_check(spilled == 0, "rubble debris stays inside the building's original base")
 	batches.update_for_camera(Vector3(gsize.x, 0.0, gsize.z))
 	var detail_layers := batches.find_children("Near_*", "MultiMeshInstance3D", false, false)
 	_check(not detail_layers.is_empty() and detail_layers.all(
@@ -1976,6 +2001,125 @@ func _palm_sandbox_layout() -> void:
 	_game.show_menu()
 	_check(is_equal_approx(bedroom.scale.x, original_scale) and is_zero_approx(anchor.position.z),
 			"the menu restores its tabletop layout after the palm sandbox")
+
+
+func _large_giant_footfall_effects() -> void:
+	var options: Dictionary = _game.default_mode_settings(0)
+	options.merge({"giant_count": 1, "npc_initial": 0, "npc_respawn": false, "desk_hazards": false}, true)
+	_save_sandbox(options)
+	_game.start_sandbox()
+	await _ticks(3)
+	var current := _round()
+	var effects := current.get_node("Effects")
+	var camera := root.get_camera_3d()
+	var saved_camera := camera.global_position
+	_check(is_equal_approx(float(effects.call("footfall_reach", 500.0)), 2250.0)
+			and is_equal_approx(float(effects.call("footfall_reach", 25.2)), 175.0),
+			"the footfall cull distance follows body height above its 175 m floor")
+	var land := Vector3.ZERO
+	var found := false
+	for candidate: Vector3 in [Vector3(0.0, 0.0, -34.0), Vector3(90.0, 0.0, 120.0),
+			Vector3(-120.0, 0.0, 260.0)]:
+		if not DistrictExpansion.is_open_water(Vector2(candidate.x, candidate.z)):
+			land = candidate
+			found = true
+			break
+	_check(found, "a land probe point away from the river is available")
+	# The old flat 175 m cap dropped every one of these: the camera now sits 437 m away.
+	camera.global_position = land + Vector3(0.0, 140.0, 420.0)
+	var dust_before := _count_effects(effects, &"footfall_dust")
+	var big_sole := Vector2(17.0, 37.5)
+	effects.call("footfall_effect", land, 0.0, big_sole, false, 500.0, false)
+	var dust_after := _count_effects(effects, &"footfall_dust")
+	_check(dust_after > dust_before,
+			"a 500 m giant keeps its landing dust at 437 m from the camera")
+	var puff := 0.0
+	var burst := effects.get_node_or_null("FootfallDust")
+	if burst != null:
+		for child in burst.get_children():
+			if child is MeshInstance3D:
+				puff = maxf(puff, (child as MeshInstance3D).scale.x)
+	_check(puff > 10.0, "the 500 m dust puffs grow past the old 9 m ceiling")
+	# Small giants keep the old range, so distance culling still protects the frame.
+	var small_before := _count_effects(effects, &"footfall_dust")
+	effects.call("footfall_effect", land, 0.0, Vector2(0.86, 1.89), false, 25.2, false)
+	_check(_count_effects(effects, &"footfall_dust") == small_before,
+			"a 25 m giant's dust still culls at 437 m")
+	# The player's own landings are never culled, however far the camera arm sits.
+	camera.global_position = land + Vector3(0.0, 240.0, 4200.0)
+	var own_before := _count_effects(effects, &"footfall_dust")
+	effects.call("footfall_effect", land, 0.0, Vector2(0.86, 1.89), false, 25.2, true)
+	_check(_count_effects(effects, &"footfall_dust") > own_before,
+			"the player's own footfall is never culled")
+	# River landings still splash at the scaled reach.
+	var water := Vector3(-120.0, 0.0, -818.1)
+	_check(DistrictExpansion.is_open_water(Vector2(water.x, water.z)),
+			"the river splash probe point is open water")
+	camera.global_position = water + Vector3(0.0, 240.0, 420.0)
+	var splash_before := _count_effects(effects, &"water_splash")
+	effects.call("footfall_effect", water, 0.0, big_sole, false, 500.0, false)
+	_check(_count_effects(effects, &"water_splash") > splash_before,
+			"a 500 m giant's river landing splashes at 437 m from the camera")
+	camera.global_position = saved_camera
+	_game.show_menu()
+
+
+func _count_effects(effects: Node, tag: StringName) -> int:
+	# Duplicate sibling names are renumbered by the scene tree, so effects carry a
+	# stable `harbor_effect` meta instead.
+	var count := 0
+	for child in effects.get_children():
+		if child.has_meta(&"harbor_effect") and child.get_meta(&"harbor_effect") == tag:
+			count += 1
+	return count
+
+
+func _walk_crush_only_touched_shoes() -> void:
+	var options: Dictionary = _game.default_mode_settings(0)
+	options.merge({"giant_count": 1, "npc_initial": 0, "npc_respawn": false, "desk_hazards": false}, true)
+	_save_sandbox(options)
+	_game.start_sandbox()
+	await _ticks(3)
+	var current := _round()
+	var giant := _actor(0)
+	current.call("debug_resize_giant", 0, 120.0)
+	await _ticks(2)
+	var lots: Array[Node] = []
+	for target in current.get_node("District/Targets").get_children():
+		if bool(target.get(&"batched")) and String(target.get("kind")) == "building" \
+				and not target.has_node("RuinBody"):
+			lots.append(target)
+	_check(lots.size() >= 3, "the district exposes three standing batched buildings for the crush probe")
+	if lots.size() < 3:
+		_game.show_menu()
+		return
+	# 120 m body: shin radius 4.76 m, sole half extents roughly 4.1 x 9.0 m.
+	var half := Vector2(4.1, 9.0)
+	# 1. Body centre beside a lot, no shoe on it: the hidden body cylinder used to
+	#    level that facade. Nothing may fall now.
+	var beside: Node3D = lots[0]
+	var footprint: Vector3 = beside.get(&"footprint")
+	var spot := beside.global_position + Vector3(footprint.x * 0.5 + 2.2, 0.0, 0.0)
+	giant.position = Vector3(spot.x, 0.02, spot.z)
+	await _ticks(2)
+	var fell_beside: int = current.call("debug_walk_crush", 0,
+			giant.global_position + Vector3(0.0, 0.0, -180.0), half, true)
+	_check(fell_beside == 0 and not beside.has_node("CollapseModel"),
+			"a building beside the body, clear of both shoes, is never swept down")
+	# 2. A shoe landing on the lot still demolishes it.
+	var under: Node3D = lots[1]
+	var fell_under: int = current.call("debug_walk_crush", 0,
+			Vector3(under.global_position.x, 0.0, under.global_position.z), half, false)
+	_check(fell_under >= 1 and under.has_node("CollapseModel"),
+			"a shoe planted on a building still crushes it")
+	# 3. A shoe planted 60 m up on the tower roof leaves the roofs below standing.
+	var lifted: Node3D = lots[2]
+	var lifted_footprint: Vector3 = lifted.get(&"footprint")
+	var fell_lifted: int = current.call("debug_walk_crush", 0,
+			lifted.global_position + Vector3.UP * (lifted_footprint.y + 60.0), half, true)
+	_check(fell_lifted == 0 and not lifted.has_node("CollapseModel"),
+			"a roof well below the sole plane stays standing")
+	_game.show_menu()
 
 
 func _batch_radius_collapse_and_water() -> void:

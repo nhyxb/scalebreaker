@@ -6,6 +6,11 @@ const AMBER := Color("#ffa64c")
 const DUST := Color("#c7a47d")
 const SPLASH := Color("#e4f5fb")
 const IMPACT_DRAW_DISTANCE := 175.0
+## Footfall effects must keep up with the body: at 500 m the old flat 175 m cap
+## dropped every dust burst and river splash the giant itself was standing in.
+## The cull distance now follows the body height (a 100 m giant reaches 450 m,
+## a 500 m giant 2,250 m) so its own landings always read on screen.
+const FOOTFALL_REACH_PER_HEIGHT := 4.5
 const FOOTPRINT_SHADER := preload("res://scenes/footprint.gdshader")
 const FOOTPRINT_CAPACITY := 72
 const FOOTPRINT_LIFETIME := 12.0
@@ -84,16 +89,23 @@ func footfall_effect(center: Vector3, yaw: float, sole_half_extents: Vector2, le
 	var audio := get_node_or_null("/root/HarborAudio")
 	if audio != null:
 		audio.call("play_giant_footfall", center, height, is_player)
+	# The player's own landings are never culled: a giant must always see the dust
+	# its own foot threw up, whatever the camera arm happens to be.
 	var camera := get_viewport().get_camera_3d()
-	if camera:
+	if camera and not is_player:
 		var offset := camera.global_position - center
-		var reach := IMPACT_DRAW_DISTANCE + maxf(sole_half_extents.x, sole_half_extents.y)
+		var reach := footfall_reach(height) + maxf(sole_half_extents.x, sole_half_extents.y)
 		if Vector2(offset.x, offset.z).length_squared() > reach * reach:
 			return
 	if on_water:
 		_water_splash(center, yaw, sole_half_extents, height)
 	else:
 		_footfall_dust(center, yaw, sole_half_extents, height)
+
+
+## Horizontal cull radius for a giant footfall, scaled by body height.
+static func footfall_reach(height: float) -> float:
+	return maxf(IMPACT_DRAW_DISTANCE, height * FOOTFALL_REACH_PER_HEIGHT)
 
 
 ## Light walking dust for human-stage giants: two small puffs at the feet on
@@ -346,6 +358,7 @@ func _water_splash(center: Vector3, yaw: float, half_extents: Vector2, height: f
 		_splash_material.albedo_color = Color(SPLASH, 0.72)
 	var splash := Node3D.new()
 	splash.name = "WaterSplash"
+	splash.set_meta(&"harbor_effect", &"water_splash")
 	add_child(splash)
 	splash.global_position = Vector3(center.x, DistrictExpansion.WATER_Y + 0.05, center.z)
 	splash.global_rotation.y = yaw
@@ -355,7 +368,8 @@ func _water_splash(center: Vector3, yaw: float, half_extents: Vector2, height: f
 	var tween := splash.create_tween().set_parallel().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
 	tween.tween_property(ring, "scale", Vector3(2.4, 1.0, 2.4), 0.55).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tween.tween_property(ring_mat, "albedo_color:a", 0.0, 0.55)
-	var size := clampf(height * 0.042, 0.10, 7.5)
+	var size := clampf(maxf(height * 0.042, base_r * 0.18), 0.10,
+			maxf(7.5, base_r * 0.70))
 	for i in 6:
 		var angle := float(i) * TAU / 6.0 + _rng.randf_range(-0.25, 0.25)
 		var direction := Vector3(cos(angle), 0.0, sin(angle))
@@ -380,11 +394,16 @@ func _footfall_dust(center: Vector3, yaw: float, half_extents: Vector2, height: 
 		_create_dust_material()
 	var burst := Node3D.new()
 	burst.name = "FootfallDust"
+	# Stable tag: duplicate names are renumbered by the scene tree, the meta is not.
+	burst.set_meta(&"harbor_effect", &"footfall_dust")
 	add_child(burst)
 	burst.global_position = center
 	burst.global_rotation.y = yaw
 	var tween := burst.create_tween().set_parallel().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
-	var size := clampf(height * 0.046, 0.08, 9.0)
+	# The cap rides the foot as well: a 500 m sole is ~37 m across, so the old flat
+	# 9 m ceiling shrank its dust into a smudge. Small giants keep the same look.
+	var sole := maxf(half_extents.x, half_extents.y)
+	var size := clampf(maxf(height * 0.046, sole * 0.30), 0.08, maxf(9.0, sole * 1.1))
 	for i in 6:
 		var angle := float(i) * TAU / 6.0 + _rng.randf_range(-0.25, 0.25)
 		var direction := Vector3(cos(angle), 0.0, sin(angle))

@@ -1133,6 +1133,7 @@ impl INode3D for HarborRound {
             self.growth_rules.is_some(),
         ));
         self.sync_spawn_stage(0);
+        self.seed_ladder_score(0);
         if let Some(scene) = self.giant_scene.clone() {
             let mut others = self.base().get_node_as::<Node3D>("OtherGiants");
             for index in 1..self.settings.giant_count {
@@ -1159,6 +1160,7 @@ impl INode3D for HarborRound {
                     self.growth_rules.is_some(),
                 ));
                 self.sync_spawn_stage(index);
+                self.seed_ladder_score(index);
             }
         }
         self.path_requests.resize(self.giants.len(), None);
@@ -1804,7 +1806,7 @@ impl HarborRound {
         actor.was_walking = move_dir.length_squared() > 0.0001
             && (requested_travel <= f32::EPSILON || actual_travel > requested_travel * 0.35);
         if can_crush && (move_dir.length_squared() > 0.0001 || actual_travel > 0.002) {
-            self.crush_touched_buildings(actor, giant.get_global_position());
+            self.crush_touched_buildings(actor);
         }
         if self.growth_rules.is_some() {
             self.check_growth_contacts(actor, giant_position, dt);
@@ -1954,6 +1956,57 @@ impl HarborRound {
             self.own_shake = CameraShake::default();
             self.apply_camera_shake();
         }
+    }
+
+    /// Test-only helper: plant one shoe (the planted sole or the swinging foot's
+    /// landing point) and run the walk-crush pass once. Returns how many buildings
+    /// fell, so regressions can prove that only the shoe itself crushes.
+    #[func]
+    fn debug_walk_crush(
+        &mut self,
+        index: i32,
+        center: Vector3,
+        half_extents: Vector2,
+        planted: bool,
+    ) -> i32 {
+        if !center.is_finite() || half_extents.x <= 0.0 || half_extents.y <= 0.0 {
+            return 0;
+        }
+        let mut profile = PackedVector2Array::new();
+        for point in [
+            Vector2::new(-0.60, -1.00),
+            Vector2::new(0.65, -1.00),
+            Vector2::new(1.00, -0.55),
+            Vector2::new(0.45, 0.95),
+            Vector2::new(-0.35, 1.00),
+            Vector2::new(-1.00, -0.55),
+        ] {
+            profile.push(point);
+        }
+        let before = self.destroyed_buildings;
+        let mut giants = std::mem::take(&mut self.giants);
+        if let Some(slot) = giants.iter().position(|giant| giant.index == index) {
+            let sole = Footfall {
+                center,
+                yaw: 0.0,
+                half_extents,
+                left: false,
+                profile,
+            };
+            if planted {
+                giants[slot].last_footfall = Some(sole);
+                giants[slot].footfall = None;
+            } else {
+                giants[slot].footfall = Some(FootfallPreview {
+                    sole,
+                    eta: 0.25,
+                    swing: None,
+                });
+            }
+            self.crush_touched_buildings(&mut giants[slot]);
+        }
+        self.giants = giants;
+        self.destroyed_buildings.saturating_sub(before) as i32
     }
 
     /// Test-only helper: force a giant's body size so pair-state regressions can be
@@ -3021,6 +3074,21 @@ impl HarborRound {
         } else {
             3
         }
+    }
+
+    /// A round that opens with a giant already standing inside a score-ladder tier
+    /// starts at that tier's threshold instead of 0: the tiers it skipped are never
+    /// meant to be ground out from the bottom, and the ladder HUD would otherwise show
+    /// a giant at 100 m still filling the 10-point bar toward 35.
+    fn seed_ladder_score(&mut self, index: usize) {
+        let max_height = self.max_height;
+        let Some(actor) = self.giants.get_mut(index) else {
+            return;
+        };
+        if actor.human || actor.progress.score > 0.0 {
+            return;
+        }
+        actor.progress.score = LADDER_SCORES[ladder_tier_index(actor.height(max_height))];
     }
 
     fn sync_spawn_stage(&mut self, index: usize) {
@@ -4714,45 +4782,51 @@ impl HarborRound {
         }
     }
 
-    fn crush_touched_buildings(&mut self, actor: &mut Giant, position: Vector3) {
+    fn crush_touched_buildings(&mut self, actor: &mut Giant) {
         if !self.can_crush_buildings(actor) {
             return;
         }
-        // Walk-crush contact zone: the two shoe soles (planted + in-flight) plus a
-        // slim shin disc between them. The broad body capsule would crush facades
-        // the giant merely brushes with an arm, so it never gates this pass.
+        // Walk-crush rides the two real shoes only: the planted sole and the swinging
+        // foot's landing point, each with its own outline plus the slim ankle shin.
+        // The broad body capsule used to sweep here as a hidden bulldozer and took down
+        // every facade it grazed, including buildings standing between the legs or
+        // under a foot that was still in the air. Nothing else may crush now.
+        let height = actor.height(self.max_height);
         let shin = GIANT_SHIN_RADIUS * actor.scale;
-        let sole_bounds = [
-            actor.last_footfall.as_ref().map(|sole| sole.bounds()),
-            actor.footfall.as_ref().map(|step| step.sole.bounds()),
+        let soles: Vec<Footfall> = [
+            actor.last_footfall.clone(),
+            actor.footfall.as_ref().map(|step| step.sole.clone()),
+            actor.footfall.as_ref().and_then(|step| step.swing.clone()),
         ]
         .into_iter()
-        .fold(0.0_f32, |best, bound| best.max(bound.unwrap_or(0.0)));
-        let reaches_footprint = |target: &Target| -> bool {
-            target.footprint.touches(position, shin)
-                || actor
-                    .last_footfall
-                    .as_ref()
-                    .is_some_and(|sole| sole.touches(target.footprint))
-                || actor
-                    .footfall
-                    .as_ref()
-                    .is_some_and(|step| step.sole.touches(target.footprint))
-        };
-        let rebuild_at = self.building_rebuild_time();
-        let mut any = false;
-        let indices: Vec<usize> = self
-            .target_grid
-            .near(position, shin + sole_bounds + 1.0)
-            .filter(|&index| {
+        .flatten()
+        .collect();
+        if soles.is_empty() {
+            return;
+        }
+        let sole_bounds = soles
+            .iter()
+            .fold(0.0_f32, |best, sole| best.max(sole.bounds()));
+        let mut crushed: Vec<(usize, Vector3)> = Vec::new();
+        for sole in &soles {
+            for index in self.target_grid.near(sole.center, shin + sole.bounds() + 1.0) {
+                if crushed.iter().any(|(seen, _)| *seen == index) {
+                    continue;
+                }
                 let target = &self.targets[index];
-                target.footprint.building
+                if target.footprint.building
                     && !target.grabbed
                     && target.integrity.blocks()
-                    && reaches_footprint(target)
-            })
-            .collect();
-        for index in indices {
+                    && sole.crushes(target.footprint, shin, height)
+                {
+                    crushed.push((index, sole.center));
+                }
+            }
+        }
+        let rebuild_at = self.building_rebuild_time();
+        let mut any = false;
+        let mut contact = None;
+        for (index, sole_center) in crushed {
             self.strike += 1;
             let rebuild = rebuild_at.is_some();
             let target = &mut self.targets[index];
@@ -4776,6 +4850,7 @@ impl HarborRound {
                     self.destroyed_buildings += 1;
                     self.reward_building_growth(actor);
                     any = true;
+                    contact.get_or_insert(sole_center);
                 }
                 Damage::Ignored | Damage::Cracked => {}
             }
@@ -4783,11 +4858,12 @@ impl HarborRound {
         if any {
             actor.replan_in = 0.0;
             self.refresh_damage_targets(actor);
-            let contact_span = shin + sole_bounds * 0.5;
+            // The burst belongs under the shoe that actually broke the facade, not
+            // under the body centre.
             let area = ImpactArea {
-                center: position,
+                center: contact.unwrap_or(actor.body.get_global_position()),
                 yaw: actor.body.get_rotation().y,
-                radii: Vector2::splat(contact_span),
+                radii: Vector2::splat(shin + sole_bounds * 0.5),
             };
             self.show_impact(area, true, true, actor.scale.min(1.0));
         }

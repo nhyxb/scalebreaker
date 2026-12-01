@@ -539,6 +539,16 @@ func _format_score(score: float) -> String:
 	return String.num(score, 1).trim_suffix(".0")
 
 
+## Giant/brawl ladder line: 「分数 35 / 90 · 下一档 250.00 米」 — the current score
+## against the target that opens the next tier. `_format_height` already carries
+## its unit (米 / 厘米), so the line never appends a second 「米」.
+func _ladder_line(state: Dictionary) -> String:
+	return "分数 %s / %s · 下一档 %s" % [
+		_format_score(float(state.get("score", 0.0))),
+		_format_score(float(state.get("next_tier_score", 0.0))),
+		_format_height(float(state.get("next_tier_height", 0.0)))]
+
+
 func _refresh_growth_ranking() -> void:
 	_ranking_refresh_in = 0.15
 	var entries: Array[Dictionary] = _ranking_round.call("growth_leaderboard")
@@ -645,12 +655,10 @@ func _update_growth_hud(state: Dictionary) -> void:
 			String.num(float(state.transform_height), 0)]
 	elif _mode == BRAWL_MODE:
 		_growth_status.text = "击倒巨人冲档"
-		_growth_coins.text = "分数 %s · 下一档 %s 米" % [
-			_format_score(float(state.get("score", 0.0))), _format_height(float(state.get("next_tier_height", 0.0)))]
+		_growth_coins.text = _ladder_line(state)
 	else:
 		_growth_status.text = "巨人形态 · 攒分冲档、行进落脚与拆楼"
-		_growth_coins.text = "分数 %s · 下一档 %s 米" % [
-			_format_score(float(state.get("score", 0.0))), _format_height(float(state.get("next_tier_height", 0.0)))]
+		_growth_coins.text = _ladder_line(state)
 	# Fuzzy coin radar: growth human stage only. The snapshot carries a ~40°
 	# sector toward the best-value coin — never an exact bearing readout.
 	if state.has("coin_radar"):
