@@ -11,15 +11,15 @@
 - **成长天灾门槛**：`desk_hazards_enabled()` 在成长模式要求场上已有非人类巨人（`growth_hazards_unlocked`），人类阶段不触发。
 - **临期币过滤**：`coin_reachable_before_expiry` 用「距离 × 1.35 ÷ 人类步速 + 档位读条 + 1 s」对比剩余寿命；玩家雷达与 AI 寻币都调用它，隔楼不做视线过滤。
 - **大乱斗**：开局第二座位走 `brawl_opening_position`（距第一名 60–100 m，紧凑地图回退）；复活窗口 `respawn_min_height = 15`～`respawn_max_height = 30`；击倒币落在被击倒者附近（`brawl_drop_position`），落后方最多 +60 %（`BRAWL_CATCH_UP_BONUS`）。
-- **成长阶段默认收益（2026-11-30 改分数制）**：金币按面值（普通 1 / 高级 2.5 / 极危 5）× `coin_score_rate`、每拆一栋 + `building_score_rate`、击倒按受害者档位给 `LADDER_KILL_AWARDS`；攒满 `LADDER_SCORES = [0, 10, 35, 90, 190]` 跃迁到 `LADDER_HEIGHTS = [1.8, 40, 100, 250, 500]` 米。百分比成长与 `height_bands` 分档已删除。**成长模式地图币只在还有未变身的人类时补刷**（`update_map_coins` 的 `has_humans` 门），巨人开局不会自动铺币——写测试时别再假设巨人开局场上有币。
+- **成长阶段默认收益（2026-11-30 改分数制）**：金币按面值（普通 1 / 高级 2.5 / 极危 5）× `coin_score_rate`、每拆一栋 + `building_score_rate`、击倒按受害者档位给 `LADDER_KILL_AWARDS`；攒满 `LADDER_SCORES = [0, 10, 45, 80, 115]`（2026-12-01 收紧：默认 1.0 拆楼分值下约 35 栋一档） 跃迁到 `LADDER_HEIGHTS = [1.8, 40, 100, 250, 500]` 米。百分比成长与 `height_bands` 分档已删除。**成长模式地图币只在还有未变身的人类时补刷**（`update_map_coins` 的 `has_humans` 门），巨人开局不会自动铺币——写测试时别再假设巨人开局场上有币。
 
 ## 拆楼/落脚/分值（2026-12-01 实施，长期生效）
 
 - **走路拆楼只认鞋底。** `rust/src/round.rs::crush_touched_buildings()` 没有任何身体圆柱：接触只取已落地鞋底 `last_footfall`、摆动脚落点 `footfall.sole`、摆动脚当前真实位置 `footfall.swing`（`giant_visual.gd::heavy_step_preview()` 的 `swing_now`）。`Footfall::crushes()` 先做高度校验（屋顶不低于鞋底平面 2 % 身高、基底不高于脚踝 30 % 身高），再做鞋底轮廓 / `GIANT_SHIN_RADIUS` 小腿圆平面相交。**不要再把 `position + GIANT_RADIUS * scale` 加回走路判定**，那会让两腿之间与抬脚高过屋顶的楼无故倒塌。比巨人步幅还小的小地块可能被整只脚跨过去（真实语义），`tests/footfall_fixture.gd` 的走路站位按首步落点 8.85 身高倍后撤来命中地块。
 - **落脚特效裁剪随身高。** `scenes/round_effects.gd::footfall_reach(height) = maxf(175, height * 4.5)`，玩家自身落脚（`is_player`）完全不裁剪；扬尘尺寸上限 `maxf(9.0, sole * 1.1)`、水花 `maxf(7.5, base_r * 0.7)`。别再写死 175 m / 9 m 上限。
-- **旧增长倍率键不再迁移。** `coin_growth_rate` / `building_growth_rate` / `growth_rate` 已退休，`*_score_rate` 只读自己的键，缺失即 1.0。旧档里的小倍率不会被当成低分值。
-- **开局分数对齐档位门槛。** `seed_ladder_score()` 把开局已成巨人的座位分数直接设成 `LADDER_SCORES[tier]`（40 m→10、100 m→35、250 m→90、500 m→190），人类开局仍 0；写测试别假设「巨人开局 0 分」。
-- **HUD 分数线**：桌面与触屏共用 `Interface._ladder_line()`，格式 `分数 35 / 90 · 下一档 250.00 米`；`_format_height()` 自带「米/厘米」，拼接时不要再补单位。
+- **旧增长倍率键不再迁移。** `coin_growth_rate` / `building_growth_rate` / `growth_rate` 已退休，`*_score_rate` 只读自己的键，缺失即 1.0。旧档里的小倍率不会被当成低分值。**另外 `sanitize_score_rate()` 会把读到的 <0.2（含 0 与 NaN）一律回正为 1.0**——0.03 那种毒值再也进不来，代价是玩家不能再把分值设成 0；保存路径同样经过 `from_dictionary`，所以写盘也写不进废值。
+- **开局分数对齐档位门槛。** `seed_ladder_score()` 把开局已成巨人的座位分数直接设成 `LADDER_SCORES[tier]`（40 m→10、100 m→45、250 m→80、500 m→115），人类开局仍 0；写测试别假设「巨人开局 0 分」。 `debug_resize_giant()` 现在也会按新身高重播种分数，否则被缩小的巨人会被阶梯立刻拉回原档（brawl 的 12 m 击杀币载体就吃过这个亏）。
+- **HUD 分数线**：桌面与触屏共用 `Interface._ladder_line()`，格式 `分数 45 / 80 · 下一档 250.00 米`；`_format_height()` 自带「米/厘米」，拼接时不要再补单位。
 - **废墟无底板**：`district_batches.gd::_rubble_proxy()` 是碎石堆，所有碎块限制在基底内切圆（unit 0.5）内，峰值约 unit 0.6；`playtest.gd` 有「无方形底板 / 不出基底」几何回归。
 
 ## 模式集合：只有沙盒／成长／大乱斗（2026-11-29 确认）
@@ -101,7 +101,8 @@
 - 交战时，`ai::combat_approach()` 让低于自身一半高的目标成为鞋底穿越点。近身可交战的 0.5–2 倍目标仍可挥拳；站稳对齐后会尝试坐压。两项忽略倍率与危险预警仍优先。大乱斗回归以实际扣血验证 0.075、0.4、0.5、1、2 倍目标，以及同级拳击与坐压闭环。
 
 ## AI 待机行为
-- **AI 近距侧方目标先停步转正**（2026-11-29）：`ai::needs_close_pivot(offset, heading, radius)` 用「前向圆弧需要半径 d/(2 sinθ)」判断目标是否落在当前最小转弯半径内（`alignment < 0.65` 且距离够近），是则 `pursue()` 置 `hold_heading` 返回零位移，让 `turn_giant_smooth()` 先转正，再继续接近——**不要改成边冲边转，会重新出现绕圈**。回归 `tests/playtest.gd::_ai_smooth_turning()`（早期转正位移 < 0.5 m、之后每帧转角 < 0.14 rad），单测 `round::tests::forward_arc_cannot_reach_close_side_or_rear_targets`。
+- **AI 永不原地转身**（2026-12-01 反转旧约定）：旧的 `ai::needs_close_pivot()` / `round.rs::pivot_heading()` / `Giant::pivot_goal` 三件套「停下—转正—再走」已整体删除，**不要再写回来**——它正是巨人原地绕圈的根源。现在追击、拆楼、捡币、漫游一律保持步幅，靠 `turn_giant_smooth()` 的偏航限速沿前方弧线扫过去；追不到的目标由 3.5 秒无进展放弃规则（`watch_goal` + `note_abandoned`）兜底，不会无限绕。回归 `tests/playtest.gd::_ai_smooth_turning()`（转弯期间位移不能停：150 帧里「转身但不动」≤2 帧、总转角 >0.6 rad、单帧 ≤0.14 rad）。
+- **前方扇区选点**：`choose_building()` 与 `wander_goal()` 都只接受 `FORWARD_SECTOR_DOT = 0.5`（约 ±60°）以内的目标，并且要够远——拆楼最小距离 `min_reach = 速度 / (偏航速率 × 转向步频) × 0.9`（钳 6–30 m，比最小转弯半径更近的楼会被跨过去），漫游点距离 `span × 0.9–1.9`。选楼分四层兜底：前扇区远目标 → 前扇区任意距离 → 全局远目标 → 全局最近，只有在整条前弧都没有可用楼时才回退到身后。回归 `tests/playtest.gd::_ai_forward_sector_goals()`。
 - `pursue()` 的漫游分支和成长模式的 `forage()` 都走 `wander_goal()`：没有对手、建筑或金币时按体型与步速选 0.5～320 米的漫游点，不会停在原地。新增 AI 分支时不要在无目标路径返回 `Vector3::ZERO`。
 - 到达当前上限（`self.max_height`，或阶梯跃迁期间的 `actor.growth_limit`）的 AI 巨人由 `ai_attacks_scenery()` 返回 `false`，不再主动选楼或踩楼，没有攻击目标时直接走 `wander_goal()` 闲逛（撞墙且当前目标仍指向墙面 `dot > 0.35` 时重选漫游点）。高度分档已随分数阶梯删除。
 - `wander_goal()` 在非贴墙状态下优先选择当前朝向前方 `±68°` 扇区内的漫游点，减少无故 180° 突然掉头；贴墙或前方受阻时回退全方向搜索。
@@ -208,8 +209,8 @@
 - AI 坐压在地面检查，没有重步预告时才启动。人群检查在下一次追击与迈步之前执行。玩家按 X 继续可主动坐下或起身。
 - 人群判定在 `update_giant()` 里排在 `pursue()` **之前**，所以群体坐压本来就优先于单点踩踏/抓捏；`seat_targets()` 统计人数**不看** `rival_ignore_ratio` / `human_ignore_ratio`，也不要求存在 `chase_target`，统计范围＝`rivals`（含人类阶段巨人）+ `civilians`。抓起的目标会从 `rivals` 摘除、不计入人数——抓捏射程 `0.29 × 身高` 比意向圈前沿 `0.2863 × 身高` 略大，这条约 `0.0037 × 身高`（25.2 m 时 9 cm）的窄带是唯一还能让单点攻击抢先的路径。
 - 落区预警：`round_effects.gd` 的 `sit_warn(center, radius, index)` / `sit_warn_end(index)` 画琥珀色落区圈（节点名 `SitWarning` / `SitWarning2`），`drive_sit` 在 Turn/Drop 阶段每帧更新、落座/起身/死亡时清除；不要在 Hold 阶段还留着圈。
-- 坐姿的骨盆落在身体**后方**：`sit_center = 位置 - forward × 2.85 × 体型`（实测 yaw=0 时骨盆在 +2.85 米），所以坐压前要先原地转身把背对准人群——`SitPhase::Turn` 调用 `giant_visual.gd` 的 `step_turn_in_place(aim, dt)`，`done` 或 7 秒超时后再进 Drop；没有目标就直接坐。**判定圈在前方、落地区在后方**，两者不要写反。
-- 停留：AI 用 `sit_hold_base + sit_hold_per_scale × (体型-1)`，最低 0.45 秒；玩家的坐压 `timed = false`，**不会自动起身**，必须按 X（`SitAction.timed` 控制是否计时）。满级待机坐由 `sit_idle_chance` 每秒概率触发，`sit_idle_timeout`（默认 60 秒）自动起身，出现目标（含更大巨人）立即起身。
+- 坐姿的骨盆落在身体**后方**：`sit_center = 位置 - forward × 2.85 × 体型`（实测 yaw=0 时骨盆在 +2.85 米），所以坐压前要先转身把背对准人群——注意这与「AI 禁止原地转身」不冲突：`SitPhase::Turn` 是坐压状态机自己的对准阶段（`giant_visual.gd::step_turn_in_place(aim, dt)`，`done` 或 7 秒超时进 Drop），只在已经决定坐下、身体被坐压状态机接管时发生，不属于追击/拆楼/漫游的导航逻辑。没有目标就直接坐。**判定圈在前方、落地区在后方**，两者不要写反。
+- 停留：AI 用 `sit_hold_base + sit_hold_per_scale × (体型-1)`，最低 0.45 秒；玩家的坐压 `timed = false`，**不会自动起身**，必须按 X（`SitAction.timed` 控制是否计时）。满级待机坐由 `sit_idle_chance`（默认 **0.02**，每秒 2%）概率触发，且被 `rules::SIT_IDLE_COOLDOWN = 60` 秒冷却卡住：`begin_sit()` 每次坐下（含人群坐压）都把 `Giant::sit_cooldown` 置 60，`maybe_start_sit()` 只在冷却归零时才掷骰，所以满级巨人约一分钟才坐一次。`sit_idle_timeout`（默认 60 秒）自动起身，出现目标（含更大巨人）立即起身。冷却值可从 `growth_actors()` 的 `sit_cooldown` 读到（回归 `tests/sit_crush_gameplay_playtest.gd::_idle_sit_has_a_cooldown`）。
 - 伤害：落座瞬间走既有 `impact()` → `GiantStrike`，`DefeatMethod::SitCrush`，建筑/行人/对手同一套结算；击倒播报键 `sit_crush`。坐下与待机都会结算一次落座伤害。
 - 被坐压：`Giant.pinned_by` 定身并每 `sit_pin_interval`（0.5 秒）掉 `攻击力/5` 的血，直到对方起身/死亡。**不要复用 `grabbed`**：被抓起会从 `rivals` 摘除、HUD 显示「被抓住」、手部逻辑当作持有目标，语义完全不同。
 - 设置键（`GameSettings.sit`）：`sit_crush_enabled / sit_crush_ratio / sit_crush_targets / sit_hold_base / sit_hold_per_scale / sit_idle_enabled / sit_idle_chance / sit_idle_timeout / sit_pin_ratio / sit_pin_interval`，三个模式共用。

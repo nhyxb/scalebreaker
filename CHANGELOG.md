@@ -4,6 +4,21 @@
 
 ---
 
+## 2026-12-01（第五轮）— 禁止 AI 原地转身、待机坐降频、阶梯加速、落脚冲击特效
+
+- **备份 / 回滚。** 改动前源码快照 `backups/20261201_124628_ai_forward_arc_sit_cooldown_footfall/`（`rust/src`、`scenes/round_effects.gd`、`scenes/settings_schema.gd`、`tests`，1.2 MB；资产未改）。回滚：`cp -r backups/20261201_124628_ai_forward_arc_sit_cooldown_footfall/* . && cargo build ...`，或直接 `git revert` 本次提交。
+- **AI 不再停步原地转身。** 删除 `round.rs::pivot_heading()`、`Giant::pivot_goal`、`ai::needs_close_pivot()` 三处「停下—转正—再走」的实现；战斗追击、拆楼、硬币拾取、漫游全部改为「保持步幅、由偏航控制器沿前方弧线扫过去」。追不到目标的死循环仍由既有 3.5 秒无进展放弃规则（`watch_goal` + `note_abandoned`）兜底。
+- **拆楼与漫游只挑前方扇区、距离够远的点。** `choose_building()` 新增按身体算的最小搜索半径（`GIANT_RADIUS × 体型 × 6`，钳在 48–140 m）与选点分层：先前扇区（`FORWARD_SECTOR_DOT = 0.5`，约 ±60°）内的远目标 → 前扇区内的任意距离 → 后方兜底，最后才退回最近建筑；「够远」下限 `min_reach = 速度 / (偏航速率 × 转向步频) × 0.9`，钳在 6–30 m，比这更近的楼会被大步跨过去而不是停下对正。`wander_goal()` 的巡逻点同样收紧到前扇区 `dot ≥ 0.5`、距离 `span × 0.9–1.9`（原来是 0.36 与 0.6–1.8），并只接受至少 0.55 span 以外的新点，杜绝「凑到脚底下再转身」。
+- **待机坐大幅降频 + 60 秒冷却。** `SitSettings::idle_chance` 默认 0.35 → **0.02**（每秒 2%）；新增 `rules::SIT_IDLE_COOLDOWN = 60.0`，`begin_sit()` 每次坐下都把 `Giant::sit_cooldown` 重置为 60 秒（人群坐压同样计入），`maybe_start_sit()` 只有冷却归零才掷骰，所以满级巨人最多约一分钟坐一次。冷却值随 `growth_actors()` 的 `sit_cooldown` 暴露给测试。设置面板 `sit_idle_chance` 提示补上「每次坐下后固定 60 秒冷却，默认 2%」。
+- **旧存档 0.03 毒值自动回正。** `settings.rs` 新增 `sanitize_score_rate()`：读档时 `coin_score_rate` / `building_score_rate` 若 **小于 0.2**（含 0 与 NaN，正是已废弃增长倍率写进旧存档的 0.03 一类）一律回正为默认 1.0，且不算「非法设置」；≥0.2 的自定义倍率原样保留。保存路径同样经过 `from_dictionary`，因此新的存档再也不会写进 0.03 这类废值。设置面板两条提示补充「低于 0.2 的旧存档数值会自动回正为 1.0」。
+- **阶梯加速。** `rules::LADDER_SCORES` 由 `0 / 10 / 35 / 90 / 190` 改为 `0 / 10 / **45 / 80 / 115**`：默认拆楼分值 1.0 时，每档约 35 栋（落在 25–40 栋区间），满级从 190 栋压到 115 栋。HUD 与开局播种（`seed_ladder_score`）自动跟随新门槛。
+- **重步落地特效大幅增强（`scenes/round_effects.gd`）。**
+  - `_footfall_dust()` 改为四层：① 贴地**冲击尘环**（深褐 `SHOCK` 色、厚度随脚底、`TRANS_QUART` 快速外扩到 4.2 倍）＋ 一层滞后 30% 的尾环；② **裙状尘** 10 团沿地面高速外抛（2.4–3.9 倍尘体、0.78–1.08 s）；③ **柱状尘** 10 团大体积多层云上涌（1.8–3.2 倍尘体高、1.3–1.8 s 滞空）；④ **碎石屑** 11 颗用真实抛物线（上升 + 下落两段 tween + 自转）抛出，尺寸按脚底内切圆放大。尘体 `size` 由 `height × 0.055 / sole × 0.32` 提到 `height × 0.075 / sole × 0.42`（上限 `max(13, sole × 1.25)`），400 m 级脚印现在能拉起比脚掌还宽的土柱。
+  - `_water_splash()` 双层波峰（主环外扩 3.1 倍 + 滞后尾环）、径向水花 6 → 12 团、新增 3 股高水柱（升到 2.6–4.2 倍水花高），水花尺寸上限 `max(10, base_r × 0.85)`。
+- **回归。** `playtest.gd` 重写 `_ai_smooth_turning`（转弯期间位移不能停：150 帧里「转身但不动」≤2 帧、总转角 >0.6 rad、单帧 ≤0.14 rad），新增 `_ai_forward_sector_goals`（首个拆楼目标 cos ≥0.5 且 ≥5.5 m；满级巨人漫游点全部在前扇区且 ≥12 m）；`growth_playtest.gd` 新增旧存档 0.03 回正 3 组 + 合法倍率保留，并把「零拆楼分值持久化」改为「回正 1.0」，HUD/门槛断言更新为 45/80/115；`touch_playtest.gd` 分数线同步；`sit_crush_gameplay_playtest.gd` 新增待机坐默认 2% 与 60 秒冷却 2 项；`brawl_playtest.gd` 修正上一轮「开局分数对齐档位」遗留的 3 项（击杀后 10 → 20 分，`debug_resize_giant` 同步重播种阶梯分，12 m 载体不再被拉回 40 m 从而能捡起击杀币）。
+- **验证。** `cargo build`（无告警）/ `cargo test` 通过（62 项）；`godot --headless` 全绿：`playtest.gd` 267 项、`growth_playtest.gd` 256 项、`touch_playtest.gd` 45 项、`brawl_playtest.gd` 67 项、`sit_crush_gameplay_playtest.gd` 48 项，`--quit-after 5` 启动校验通过。
+- **视觉核验（隔离虚拟显示）。** `Xvfb :97`（无窗口占用桌面）＋ `--resolution 960x540`，实测渲染器 `Vulkan 1.4.357 - Forward Mobile - Using Device #1: NVIDIA GeForce RTX 3050 Ti`（非 llvmpipe）。100 m 落脚：可见贴地褐环外扩、鞋周多层扬尘、地面散落碎石屑；500 m 落脚（河岸）：可见粗大白色水花环与鞋周水雾。截图仅用于「特效是否存在/可读」，未做 FPS 结论；本轮 500 m 陆地尘柱帧受相机取景限制（脚边高楼遮挡），未作为判据。截图存 `build/shots/{big,mid}_*.png`（构建产物，不入库）。
+
 ## 2026-12-01（第四轮）— 大体型落脚特效、真实鞋底拆楼、旧存档分值与 HUD 分数线、废墟去底板
 
 - **落脚扬尘/水花不再被 175 m 截断。** `scenes/round_effects.gd::footfall_effect()` 的裁剪距离改为 `maxf(IMPACT_DRAW_DISTANCE, height * 4.5)`（100 m 巨人 450 m、500 m 巨人 2,250 m），玩家自身落脚（`is_player`）完全不裁剪；`_footfall_dust()` 尺寸上限从固定 9 m 放宽为随脚底长度 `maxf(9.0, sole * 1.1)`，`_water_splash()` 同步放宽到 `maxf(7.5, base_r * 0.7)`。500 m 巨人陆地落脚重新可见，踩河面恢复水花。

@@ -575,8 +575,27 @@ impl HarborRound {
             }
             entry.set("sit", giant.sit.map_or("", |action| action.phase_key()));
             entry.set("sit_idle", giant.sit.is_some_and(|action| action.idle));
+            entry.set("sit_cooldown", giant.sit_cooldown);
             entry.set("pinned", giant.pinned_by.is_some());
             entry.set("intent", giant.intent_key());
+            // 0-based index of the block being demolished, or -1 when none is picked, so
+            // tests can prove the pick sits in the forward arc. `building_goal` is the
+            // exact facade point the AI steers at.
+            entry.set(
+                "building_target",
+                giant.building_target.map_or(-1, |index| index as i64),
+            );
+            entry.set(
+                "building_goal",
+                giant.building_target.map_or(Vector3::ZERO, |index| {
+                    closest_surface_point(
+                        self.targets[index].footprint,
+                        giant.body.get_global_position(),
+                    )
+                }),
+            );
+            entry.set("roam_goal", giant.roam_goal.map_or(Vector3::ZERO, |goal| goal));
+            entry.set("roam_goal_set", giant.roam_goal.is_some());
             entry.set(
                 "size_tier",
                 giant.size_tier.map_or(0, |(_, tier)| tier.index()),
@@ -2232,15 +2251,15 @@ impl HarborRound {
             })
             .map(|(dir, _, _, point, coin_id)| (dir, point, coin_id));
 
-        let mut pivot_point = None;
+        let mut coin_goal = None;
         let mut seek = if let Some((dir, point, coin_id)) = direct {
             actor.clear_path();
-            pivot_point = Some((point, coin_id));
+            coin_goal = Some((point, coin_id));
             dir
         } else if let Some((_, goal, coin_id)) = nearest_coin {
             if self.clear_ground_path(position, goal, radius, crush_buildings) {
                 actor.clear_path();
-                pivot_point = Some((goal, coin_id));
+                coin_goal = Some((goal, coin_id));
                 horizontal(goal - position).normalized_or_zero()
             } else {
                 actor.replan_in -= dt;
@@ -2285,33 +2304,22 @@ impl HarborRound {
             horizontal(self.wander_goal(actor, position, radius, speed) - position)
                 .normalized_or_zero()
         };
-        // Circling cure for coins: pivoting in place counts as progress, but a
-        // coin that stayed out of reach for seconds while walking is abandoned
-        // for a fresh forward goal instead of being chased around the block.
-        if !actor.human {
-            if let Some((point, coin_id)) = pivot_point {
-                // Gaze dips toward the coin being hunted.
-                actor.gaze_point = Some(point + Vector3::UP * 1.5);
-                if self.pivot_heading(actor, point, speed).is_some() {
-                    // Pause the stuck timer while the standing turn squares up.
-                    actor.approach_watch = None;
-                    actor.pivot_goal = Some(point);
-                } else if actor.watch_goal(coin_id, horizontal(point - position).length(), dt) {
-                    actor.memory.note_abandoned(coin_id);
-                    actor.approach_watch = None;
-                    actor.pivot_goal = None;
-                    actor.gaze_point = None;
-                    actor.clear_path();
-                    seek = horizontal(self.wander_goal(actor, position, radius, speed) - position)
-                        .normalized_or_zero();
-                } else {
-                    actor.pivot_goal = Some(point);
-                }
-            } else {
-                actor.pivot_goal = None;
+        // Circling cure for coins: a coin that stayed out of reach for seconds
+        // while the giant kept striding is abandoned for a fresh forward goal. There
+        // is no standstill pivot any more, so walking counts as the only progress.
+        if !actor.human
+            && let Some((point, coin_id)) = coin_goal
+        {
+            // Gaze dips toward the coin being hunted.
+            actor.gaze_point = Some(point + Vector3::UP * 1.5);
+            if actor.watch_goal(coin_id, horizontal(point - position).length(), dt) {
+                actor.memory.note_abandoned(coin_id);
+                actor.approach_watch = None;
+                actor.gaze_point = None;
+                actor.clear_path();
+                seek = horizontal(self.wander_goal(actor, position, radius, speed) - position)
+                    .normalized_or_zero();
             }
-        } else {
-            actor.pivot_goal = None;
         }
         [
             0.0,
@@ -2544,9 +2552,9 @@ mod tests {
         assert_eq!(ladder_target_scale(25.2, max_height, 10.0), Some(GROWTH_CRUSH_HEIGHT / GIANT_START_HEIGHT));
         // ...but not while the purse is short.
         assert_eq!(ladder_target_scale(25.2, max_height, 9.9), None);
-        // Crossing 35 points at 40 m jumps one tier; a huge purse cascades tier by tier
+        // Crossing 45 points at 40 m jumps one tier; a huge purse cascades tier by tier
         // (one tween per step) rather than skipping straight to the top.
-        assert_eq!(ladder_target_scale(40.0, max_height, 35.0), Some(100.0 / GIANT_START_HEIGHT));
+        assert_eq!(ladder_target_scale(40.0, max_height, 45.0), Some(100.0 / GIANT_START_HEIGHT));
         assert_eq!(ladder_target_scale(40.0, max_height, 500.0), Some(100.0 / GIANT_START_HEIGHT));
         assert_eq!(ladder_target_scale(100.0, max_height, 500.0), Some(250.0 / GIANT_START_HEIGHT));
         // The top tier and a cap below the next step report no jump.

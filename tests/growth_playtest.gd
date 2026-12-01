@@ -340,11 +340,13 @@ func _split_growth_rates() -> void:
 	var saved := ConfigFile.new()
 	saved.load(_game.settings_path)
 	var profile: Dictionary = saved.get_value("settings", "growth", {})
+	# A zero / sub-0.2 rate is stale pollution now: it is washed to the 1.0 default on
+	# the way through `from_dictionary`, so the save can never keep a crippled rate.
 	_check(is_equal_approx(profile.get("coin_score_rate", 0.0), 3.45625)
-			and profile.get("building_score_rate", -1.0) == 0.0
+			and is_equal_approx(profile.get("building_score_rate", -1.0), 1.0)
 			and profile.get("coin_count", 0) == 1200 and profile.get("coin_interval", 0.0) == 0.125
 			and not profile.has("growth_rate") and not profile.has("coin_growth_rate"),
-			"Score rates outside the former limits and zero building score persist independently")
+			"An out-of-range coin rate persists while a zero building rate is washed to 1.0")
 
 	_start({"giant_count": 2, "coin_count": 2, "coin_score_rate": 0.5,
 			"building_score_rate": 0.2, "coin_interval": 600.0})
@@ -424,6 +426,35 @@ func _split_growth_rates() -> void:
 				"Retired growth-rate save keys %s fall back to the 1.0 score rates" % [legacy_rates])
 		reloaded.queue_free()
 		DirAccess.remove_absolute(legacy_path)
+		await process_frame
+
+	# A save that already carries the old 0.03-style poisoning is washed back to the
+	# default 1.0 on load; a rate at or above the 0.2 floor survives exactly as saved.
+	for polluted_rates: Dictionary in [
+			{"coin_score_rate": 0.03, "building_score_rate": 0.03, "expect": 1.0},
+			{"coin_score_rate": 0.03, "building_score_rate": 1.0, "expect": 1.0},
+			{"coin_score_rate": 2.5, "building_score_rate": 0.4, "expect": -1.0}]:
+		var polluted_path := "%s.polluted_growth" % _game.settings_path
+		var polluted := ConfigFile.new()
+		var stored := polluted_rates.duplicate()
+		stored.erase("expect")
+		polluted.set_value("settings", "growth", stored)
+		polluted.save(polluted_path)
+		var washed := (load("res://scenes/main.tscn") as PackedScene).instantiate()
+		washed.settings_path = polluted_path
+		root.add_child(washed)
+		var washed_rates: Dictionary = washed.get_mode_settings(1)
+		var expected := float(polluted_rates.expect)
+		var kept := is_equal_approx(washed_rates.coin_score_rate, stored.coin_score_rate) \
+				and is_equal_approx(washed_rates.building_score_rate, stored.building_score_rate)
+		if expected < 0.0:
+			_check(kept, "A legitimate score rate save %s is kept as saved" % [stored])
+		else:
+			_check(is_equal_approx(washed_rates.coin_score_rate, expected)
+					and is_equal_approx(washed_rates.building_score_rate, expected),
+					"A polluted sub-0.2 score rate save %s is washed back to %s" % [stored, expected])
+		washed.queue_free()
+		DirAccess.remove_absolute(polluted_path)
 		await process_frame
 
 
@@ -1367,7 +1398,7 @@ func _random_start_and_height_bands() -> void:
 	await _ticks(60)
 	_check(is_equal_approx(float(current.snapshot().score), 10.0)
 			and is_equal_approx(current.snapshot().giant_height, 40.0)
-			and is_equal_approx(float(current.snapshot().next_tier_score), 35.0)
+			and is_equal_approx(float(current.snapshot().next_tier_score), 45.0)
 			and is_equal_approx(float(current.snapshot().next_tier_height), 100.0),
 			"A giant crossing the first purse jumps straight to the 40 m tier and reads the next threshold")
 	_check(is_equal_approx(second_capsule.height, 1.8),
@@ -1395,8 +1426,8 @@ func _random_start_and_height_bands() -> void:
 func _opening_score_alignment() -> void:
 	# A round that opens already inside a ladder tier starts on that tier's threshold
 	# score, never at 0 with the skipped tiers still to grind.
-	for probe: Array in [[25.2, 0.0, 10.0, 40.0], [100.0, 35.0, 90.0, 250.0],
-			[250.0, 90.0, 190.0, 500.0]]:
+	for probe: Array in [[25.2, 0.0, 10.0, 40.0], [100.0, 45.0, 80.0, 250.0],
+			[250.0, 80.0, 115.0, 500.0]]:
 		_start({"giant_height": probe[0], "giant_count": 1, "coin_count": 0,
 				"random_start": false})
 		var current := _round()
@@ -1410,7 +1441,7 @@ func _opening_score_alignment() -> void:
 			_check(is_equal_approx(float(state.ladder_progress), 0.0),
 					"A 100 m opening fills the ladder from its own threshold, not from zero")
 			var label: Label = _game.get_node("Interface").get("_growth_coins")
-			_check(label.text == "分数 35 / 90 · 下一档 250.00 米"
+			_check(label.text == "分数 45 / 80 · 下一档 250.00 米"
 					and not label.text.ends_with("米 米"),
 					"The giant HUD shows score against the tier target without a doubled metre unit")
 	_game.show_menu()

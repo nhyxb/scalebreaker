@@ -321,9 +321,11 @@ func _check_combat() -> void:
 		_check(rival.collision_layer == 0 and round.snapshot().giant_kills == 1,
 				"The %.0f m attacker defeats one rival" % height)
 		await _ticks(32)
-		_check(is_equal_approx(float(round.snapshot().score), 10.0)
+		# The opener is seeded on its own tier threshold (10 points for 40-100 m), so the
+		# 10-point purse lands on 20 and still sits well below the next 45-point tier.
+		_check(is_equal_approx(float(round.snapshot().score), 20.0)
 				and is_equal_approx(round.snapshot().giant_height, height),
-				"The kill banks the victim's tier purse (10) without changing the body height")
+				"The kill banks the victim's tier purse (10) on top of the seeded tier score")
 		var expected_coins := 1 if height == 50.0 else 0
 		_check(coins.get_child_count() == expected_coins, "A %.0f m kill drops %d coins" % [height, expected_coins])
 		if height < 50.0 or coins.get_child_count() != 1:

@@ -34,6 +34,7 @@ func _run() -> void:
 	await _hold_time_scales_with_size()
 	await _idle_sit_stands_when_someone_appears()
 	await _idle_sit_times_out()
+	await _idle_sit_has_a_cooldown()
 	await _player_stands_up_early()
 	await _big_sit_pins_and_drains()
 	_game.show_menu()
@@ -421,6 +422,32 @@ func _idle_sit_times_out() -> void:
 	_check(saw_hold, "The idle sit starts without any target around")
 	_check(hold_frames > 40 and hold_frames < 150,
 			"The idle sit honours the configured 1.5 s timeout (%d frames)" % hold_frames)
+
+
+func _idle_sit_has_a_cooldown() -> void:
+	_check(is_equal_approx(float(_game.default_mode_settings(1).get("sit_idle_chance", 1.0)), 0.02),
+		"The default idle-sit chance dropped to 2 percent per second")
+	await _start_sandbox({
+		"giant_count": 2, "giant_height": BASE_HEIGHT, "giant_max_height": BASE_HEIGHT,
+		"sit_idle_chance": 1.0, "sit_idle_timeout": 1.0,
+	})
+	_place(0, FAR_AWAY)
+	_place(1, OPEN_STREET)
+	var first := await _wait_phase(1, "hold", 660)
+	var cooldown_left := -1.0
+	var sat_again := false
+	for frame in 600:
+		await physics_frame
+		var sit := String(_actor(1).get("sit", ""))
+		if first and cooldown_left < 0.0 and sit == "":
+			cooldown_left = float(_actor(1).get("sit_cooldown", 0.0))
+		elif cooldown_left >= 0.0 and sit != "":
+			sat_again = true
+			break
+	_check(first and cooldown_left > 50.0,
+		"A finished sit leaves a 60 s idle-sit cooldown (%.1f s left after standing)" % cooldown_left)
+	_check(not sat_again,
+		"An idle giant never drops back down inside its 60 s cooldown, even with a guaranteed roll")
 
 
 func _player_stands_up_early() -> void:

@@ -192,7 +192,8 @@ const OPTIONS := [
 		"page": PAGE_GAMEPLAY, "group": "giant", "apply": APPLY_LIVE,
 	},
 	{
-		"key": "sit_idle_chance", "label": "待机概率", "hint": "每秒有多大概率坐下待机。",
+		"key": "sit_idle_chance", "label": "待机概率",
+		"hint": "每秒有多大概率坐下待机；每次坐下后固定 60 秒冷却，默认 2%。",
 		"kind": "number", "step": 0.05, "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "giant", "apply": APPLY_LIVE,
 	},
@@ -264,13 +265,13 @@ const OPTIONS := [
 	},
 	{
 		"key": "coin_score_rate", "label": "金币分值",
-		"hint": "巨人阶段每捡一枚普通币入账的分数；高危、极危币按 2.5 / 5 倍折算。攒满即跃迁到下一档身高。",
+		"hint": "巨人阶段每捡一枚普通币入账的分数；高危、极危币按 2.5 / 5 倍折算。攒满即跃迁到下一档身高。低于 0.2 的旧存档数值会自动回正为 1.0。",
 		"kind": "number", "step": 0.1, "suffix": " 倍", "modes": [1], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
 	},
 	{
 		"key": "building_score_rate", "label": "拆楼分值",
-		"hint": "巨人阶段每拆一栋楼入账的分数。",
+		"hint": "巨人阶段每拆一栋楼入账的分数；默认 1.0 时约 35 栋升一档。低于 0.2 的旧存档数值会自动回正为 1.0。",
 		"kind": "number", "step": 0.1, "suffix": " 分", "modes": [1], "advanced": true,
 		"page": PAGE_GAMEPLAY, "group": "growth", "apply": APPLY_NEXT,
 	},

@@ -55,6 +55,7 @@ func _run() -> void:
 	await _open_numeric_settings()
 	await _multiple_giants()
 	await _ai_smooth_turning()
+	await _ai_forward_sector_goals()
 	await _fixed_map_geometry()
 	await _own_camera_shake_toggle()
 	await _desk_hazards_finger_poke()
@@ -2627,27 +2628,117 @@ func _ai_smooth_turning() -> void:
 	giant.rotation.y = 0.0
 	var civilian_id := civilian.get_instance_id()
 	var tracked := false
-	var pivot_travel := 0.0
-	var resumed := false
+	var turned := 0.0
 	var largest_step := 0.0
+	var standstill_turns := 0
+	var moving_frames := 0
 	var yaw := 0.0
+	var last := giant.position
 	for frame in 150:
 		if is_instance_valid(civilian):
 			civilian.position = target
 		await physics_frame
 		var gait := FootfallFixture.actor(current, 1)
 		tracked = tracked or gait.chase == civilian_id
-		largest_step = maxf(largest_step, absf(angle_difference(yaw, giant.rotation.y)))
+		var step_yaw := absf(angle_difference(yaw, giant.rotation.y))
+		var travel := (giant.position - last).slide(Vector3.UP).length()
+		# Approach frames only: once the civilian is in reach the AI is allowed to square
+		# its shoulders up for a hand move. Before that a giant must never turn on the spot.
+		if (giant.position - target).slide(Vector3.UP).length() > 6.0:
+			turned += step_yaw
+			largest_step = maxf(largest_step, step_yaw)
+			if step_yaw > 0.02 and travel < 0.02:
+				standstill_turns += 1
+			if travel > 0.02:
+				moving_frames += 1
 		yaw = giant.rotation.y
-		if absf(yaw) < 0.45:
-			pivot_travel = maxf(pivot_travel, (giant.position - start).slide(Vector3.UP).length())
-		if tracked and absf(yaw) > 0.6 and giant.position.x > 2.0:
-			resumed = true
-			break
-	_check(tracked and pivot_travel < 0.5 and absf(yaw) > 0.6,
-			"A close side target makes the AI pivot before translating (%.2f m during early pivot)" % pivot_travel)
-	_check(resumed and largest_step < 0.14,
-			"After aligning, the AI closes on its side target with bounded yaw (%.3f rad/frame)" % largest_step)
+		last = giant.position
+	_check(tracked and turned > 0.6 and moving_frames > 30,
+		"The AI swings %.2f rad onto a close side target while still striding (%d travelling frames)" % [turned, moving_frames])
+	_check(standstill_turns <= 2,
+		"A giant never stops to turn on the spot (%d standing-turn frames)" % standstill_turns)
+	_check(largest_step < 0.14,
+		"The AI arcs onto its side target with bounded yaw (%.3f rad/frame)" % largest_step)
+	_game.show_menu()
+	_save_sandbox(_game.default_mode_settings(0))
+
+
+func _ai_forward_sector_goals() -> void:
+	var options: Dictionary = _game.default_mode_settings(0)
+	options.merge({"giant_count": 2, "npc_initial": 0, "npc_respawn": false,
+		"desk_hazards": false, "giant_speed": 3.0}, true)
+	_save_sandbox(options)
+	_game.start_sandbox()
+	await _ticks(4)
+	var current := _round()
+	# The AI giant is never teleported: `building_target` is sticky, so a pre-pick move
+	# would grade a facade chosen from the old spot. It keeps its seeded spawn facing.
+	_actor(0).position = Vector3(600.0, 0.02, 600.0)
+	var ai := _actor(1)
+	await _ticks(2)
+	var building_picks := 0
+	var first_facing := 0.0
+	var first_reach := 0.0
+	var picked_first := false
+	var previous := -1
+	for frame in 260:
+		await physics_frame
+		var gait := FootfallFixture.actor(current, 1)
+		var forward := Vector3.FORWARD.rotated(Vector3.UP, ai.rotation.y)
+		var index := int(gait.get("building_target", -1))
+		# Only grade a fresh pick: a target chosen far ahead legitimately ends up behind
+		# the shoulders after the giant has walked past it.
+		if index >= 0 and index != previous:
+			var goal: Vector3 = gait.get("building_goal", Vector3.ZERO)
+			var offset := (goal - ai.global_position).slide(Vector3.UP)
+			if offset.length() > 0.01:
+				building_picks += 1
+				# Only the first pick of a fresh city is graded: later picks may fall back
+				# to a block behind the shoulders once the forward arc has been flattened.
+				if not picked_first:
+					picked_first = true
+					first_facing = offset.normalized().dot(forward)
+					first_reach = offset.length()
+		previous = index
+	_check(building_picks >= 2 and first_facing >= 0.5,
+		"The first demolition pick sits in the forward arc (cos %.2f of %d picks)" % [first_facing, building_picks])
+	_check(picked_first and first_reach >= 5.5,
+		"The first demolition pick is far enough out to stride onto (%.1f m)" % first_reach)
+	_game.show_menu()
+
+	# A maxed-out giant stops demolishing and roams: every patrol roll has to sit in
+	# the forward arc and a full stride away instead of under its chin or behind it.
+	options = _game.default_mode_settings(0)
+	options.merge({"giant_count": 2, "npc_initial": 0, "npc_respawn": false,
+		"desk_hazards": false, "giant_speed": 3.0, "giant_height": 50.0,
+		"giant_max_height": 50.0}, true)
+	_save_sandbox(options)
+	_game.start_sandbox()
+	await _ticks(4)
+	current = _round()
+	_actor(0).position = Vector3(600.0, 0.02, 600.0)
+	ai = _actor(1)
+	await _ticks(2)
+	var roam_rolls := 0
+	var forward_roam := 0
+	var short_roam := 0
+	var previous_roam := Vector3.ZERO
+	for frame in 260:
+		await physics_frame
+		var gait := FootfallFixture.actor(current, 1)
+		var forward := Vector3.FORWARD.rotated(Vector3.UP, ai.rotation.y)
+		var roam: Vector3 = gait.get("roam_goal", Vector3.ZERO)
+		if bool(gait.get("roam_goal_set", false)) and not roam.is_equal_approx(previous_roam):
+			var offset := (roam - ai.global_position).slide(Vector3.UP)
+			if offset.length() > 0.01:
+				roam_rolls += 1
+				if offset.normalized().dot(forward) >= 0.5:
+					forward_roam += 1
+				if offset.length() < 12.0:
+					short_roam += 1
+		previous_roam = roam
+	_check(roam_rolls >= 1 and forward_roam == roam_rolls and short_roam == 0,
+		"Roam goals stay in the forward arc and a full stride away (%d/%d forward, %d too close)" % [forward_roam, roam_rolls, short_roam])
 	_game.show_menu()
 	_save_sandbox(_game.default_mode_settings(0))
 

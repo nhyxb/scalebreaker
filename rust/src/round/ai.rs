@@ -193,32 +193,9 @@ pub(super) fn combat_approach(
     predicted + forward * (3.0 * scale) + forward.cross(Vector3::UP) * (1.3 * scale * side)
 }
 
-/// A circular forward arc can reach a point at distance d and heading error θ
-/// only with radius d / (2 sin θ). A close rear target also needs a pivot.
-pub(super) fn needs_close_pivot(offset: Vector3, heading: Vector3, radius: f32) -> bool {
-    let distance = offset.length();
-    if distance <= f32::EPSILON {
-        return false;
-    }
-    let alignment = heading.dot(offset / distance).clamp(-1.0, 1.0);
-    alignment < 0.65
-        && distance < 2.0 * radius * (1.0 - alignment.powi(2)).sqrt().max(0.5)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn forward_arc_cannot_reach_close_side_or_rear_targets() {
-        let wants_pivot = |offset| needs_close_pivot(offset, Vector3::FORWARD, 8.0);
-        assert!(wants_pivot(Vector3::RIGHT * 12.0));
-        assert!(wants_pivot(Vector3::LEFT * 12.0));
-        assert!(wants_pivot(Vector3::BACK * 5.0));
-        assert!(!wants_pivot(Vector3::RIGHT * 20.0));
-        assert!(!wants_pivot(Vector3::FORWARD * 1.0));
-        assert!(!wants_pivot(Vector3::ZERO));
-    }
 
     #[test]
     fn closing_on_smaller_targets_aims_beyond_them_with_the_swinging_shoe() {

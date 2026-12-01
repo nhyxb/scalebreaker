@@ -207,7 +207,11 @@ impl HarborRound {
         // 2. Idle sit: maxed out on height with an empty horizon, rolled per second.
         // Heavy-step roaming leaves `footfall` pending on most walking frames; because nobody is in
         // sight, idle sit can roll smoothly on every floor frame without waiting for double support.
+        // Cooldown starts on *every* sit, so a giant that just sat on a crowd does
+        // not immediately drop into the idle pose as well; either way it has to walk
+        // a full minute before the dice are rolled again.
         if settings.idle_enabled
+            && actor.sit_cooldown <= 0.0
             && at_current_growth_cap(actor.scale, self.max_height, actor.growth_limit)
             && !self.any_target_in_sight(actor)
             && godot::global::randf() < f64::from(settings.idle_chance * dt)
@@ -234,6 +238,7 @@ impl HarborRound {
         } else {
             hold
         };
+        actor.sit_cooldown = SIT_IDLE_COOLDOWN;
         actor.sit = Some(SitAction {
             phase: SitPhase::Drop { elapsed: 0.0 },
             idle,

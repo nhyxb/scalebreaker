@@ -167,7 +167,7 @@ func _test_ladder_hud() -> void:
 	_game.start_growth()
 	await _ticks(5)
 	var label: Label = _view.get("_growth_coins")
-	_check(label.visible and label.text == "分数 35 / 90 · 下一档 250.00 米",
+	_check(label.visible and label.text == "分数 45 / 80 · 下一档 250.00 米",
 			"Touch HUD shows the score against the next tier target without a doubled metre unit")
 	_game.show_menu()
 

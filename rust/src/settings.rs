@@ -183,7 +183,8 @@ pub struct SitSettings {
     pub hold_per_scale: f32,
     /// Max-size giants may sit down and idle when nothing is in sight.
     pub idle_enabled: bool,
-    /// Chance per second to drop into that idle sit while nothing is around.
+    /// Chance per second to drop into that idle sit while nothing is around. Kept
+    /// deliberately tiny: the idle sit is a rare flourish, not a way of life.
     pub idle_chance: f32,
     /// Auto stand-up timeout for the idle sit.
     pub idle_timeout: f32,
@@ -202,7 +203,9 @@ impl Default for SitSettings {
             hold_base: 1.2,
             hold_per_scale: 1.0,
             idle_enabled: true,
-            idle_chance: 0.35,
+            // 2 % per second behind a 60 s cooldown (`SIT_IDLE_COOLDOWN`): a maxed
+            // giant now sits roughly once a minute instead of every ~3 seconds.
+            idle_chance: 0.02,
             idle_timeout: 60.0,
             pin_ratio: 5.0,
             pin_interval: 0.5,
@@ -323,6 +326,24 @@ impl GameSettings {
                     fallback
                 })
         };
+        // Stale saves carried sub-0.2 score multipliers (the retired 0.03-style
+        // growth-rate poison from the old growth knobs). They are not an error the
+        // player can fix from the panel, so they are quietly reset to the 1.0 default
+        // instead of being inherited and making the whole ladder crawl.
+        let coin_score_rate = sanitize_score_rate(
+            read(
+                "coin_score_rate",
+                growth.coin_score_rate.into(),
+                nonnegative,
+            ) as f32,
+        );
+        let building_score_rate = sanitize_score_rate(
+            read(
+                "building_score_rate",
+                growth.building_score_rate.into(),
+                nonnegative,
+            ) as f32,
+        );
 
         let settings = Self {
             human_speed: read("human_speed", default.human_speed.into(), positive) as f32,
@@ -370,17 +391,10 @@ impl GameSettings {
                 // coin_growth_rate / building_growth_rate / growth_rate options meant a
                 // growth multiplier, not a score rate, so they are dropped instead of
                 // being folded into the new knobs; a save that only carries them opens
-                // with the default 1.0 rate.
-                coin_score_rate: read(
-                    "coin_score_rate",
-                    growth.coin_score_rate.into(),
-                    nonnegative,
-                ) as f32,
-                building_score_rate: read(
-                    "building_score_rate",
-                    growth.building_score_rate.into(),
-                    nonnegative,
-                ) as f32,
+                // with the default 1.0 rate. `sanitize_score_rate` above also washes a
+                // sub-0.2 leftover back to 1.0.
+                coin_score_rate,
+                building_score_rate,
                 base_health: read("base_health", growth.base_health.into(), positive) as f32,
                 base_attack: read("base_attack", growth.base_attack.into(), nonnegative) as f32,
                 attack_height: read("attack_height", growth.attack_height.into(), nonnegative)
@@ -560,6 +574,21 @@ fn nonnegative(value: f64) -> bool {
     value >= 0.0 && finite(value)
 }
 
+/// Default multiplier for `coin_score_rate` / `building_score_rate`.
+const SCORE_RATE_DEFAULT: f32 = 1.0;
+/// Below this a saved score multiplier is stale pollution, not a deliberate pick:
+/// the retired growth knobs wrote 0.03-style fractions into the same saves.
+const MIN_SCORE_RATE: f32 = 0.2;
+
+/// Resets a sub-0.2 saved score multiplier back to the 1.0 default.
+fn sanitize_score_rate(rate: f32) -> f32 {
+    if rate.is_finite() && rate >= MIN_SCORE_RATE {
+        rate
+    } else {
+        SCORE_RATE_DEFAULT
+    }
+}
+
 fn positive(value: f64) -> bool {
     nonnegative(value) && value as f32 >= f32::MIN_POSITIVE
 }
@@ -575,6 +604,7 @@ fn nonzero_count(value: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules::SIT_IDLE_COOLDOWN;
 
     #[test]
     fn growth_defaults_use_mapwide_coins_and_score_rates() {
@@ -587,6 +617,23 @@ mod tests {
         assert_eq!(mode.giant_height, HUMAN_HEIGHT);
         assert_eq!(mode.growth.coin_count, 200);
         assert_eq!(mode.growth.coin_interval, 60.0);
+    }
+
+    #[test]
+    fn stale_sub_twenty_percent_score_rates_are_washed_back_to_one() {
+        // The retired growth knobs wrote 0.03-style fractions into the same saves; any
+        // leftover under 0.2 opens on the 1.0 default instead of making the ladder crawl.
+        for poisoned in [0.03, 0.0, 0.19, f32::NAN] {
+            assert_eq!(sanitize_score_rate(poisoned), SCORE_RATE_DEFAULT);
+        }
+        // A deliberate rate at or above the floor is kept untouched.
+        for kept in [0.2, 0.5, 1.0, 3.5] {
+            assert_eq!(sanitize_score_rate(kept), kept);
+        }
+        // Both knobs ride the same helper, so the dictionary path cannot drift apart.
+        assert_eq!(MIN_SCORE_RATE, 0.2);
+        assert_eq!(GrowthSettings::default().coin_score_rate, SCORE_RATE_DEFAULT);
+        assert_eq!(GrowthSettings::default().building_score_rate, SCORE_RATE_DEFAULT);
     }
 
     #[test]
@@ -612,7 +659,11 @@ mod tests {
         assert_eq!(sit.hold_base, 1.2);
         assert_eq!(sit.hold_per_scale, 1.0);
         assert!(sit.idle_enabled);
+        // The idle sit is a rare flourish, not the default pose: 2 % per second behind
+        // a 60 s cooldown.
+        assert_eq!(sit.idle_chance, 0.02);
         assert_eq!(sit.idle_timeout, 60.0);
+        assert_eq!(SIT_IDLE_COOLDOWN, 60.0);
         assert_eq!(sit.pin_ratio, 5.0);
         assert_eq!(sit.pin_interval, 0.5);
 

@@ -66,6 +66,11 @@ const FIRST_PERSON_STEER_DEADZONE: f32 = 0.05;
 /// neck instead of staring into the stump; scaled by the giant's height.
 const FIRST_PERSON_LOOK_DOWN_PITCH: f32 = -0.35;
 const FIRST_PERSON_LOOK_DOWN_LEAN: f32 = 0.105;
+/// How far in front of the shoulders a demolition or roam goal has to sit
+/// (cosine of the half-angle, 0.5 ≈ ±60°) before the AI accepts it. Giants never
+/// stop to turn any more, so every goal they pick has to lie inside the arc the
+/// walking yaw controller can sweep without a standstill pivot.
+const FORWARD_SECTOR_DOT: f32 = 0.5;
 /// Keep a third-person spring arm above the street while the lens tilts higher.
 const ARM_MAX_UP_PITCH: f32 = 0.26;
 const TABLETOP_LOOK_UP_LIMIT: f32 = 1.50;
@@ -491,9 +496,6 @@ struct Giant {
     blocking_target: Option<usize>,
     building_target: Option<usize>,
     standing_pivot_active: bool,
-    /// Concrete goal point the forage brain committed to this frame, so the
-    /// caller can pivot in place when a forward arc cannot reach it.
-    pivot_goal: Option<Vector3>,
     /// World point the head and eyes should look at this frame (rival chest,
     /// facade middle, coin), refreshed by the AI brain every pursue tick.
     gaze_point: Option<Vector3>,
@@ -514,6 +516,10 @@ struct Giant {
     sit: Option<SitAction>,
     /// Cooldown before the next sit-crush trigger.
     sit_in: f32,
+    /// Seconds left before this giant may idle-sit again. Set to
+    /// `SIT_IDLE_COOLDOWN` on every sit, so a maxed-out giant drops down at most
+    /// once per minute instead of every few seconds.
+    sit_cooldown: f32,
     /// Giant index currently sitting on this actor (immobile + damage over time).
     pinned_by: Option<i32>,
     pin_tick: f32,
@@ -646,7 +652,6 @@ impl Giant {
             blocking_target: None,
             building_target: None,
             standing_pivot_active: false,
-            pivot_goal: None,
             gaze_point: None,
             approach_watch: None,
             was_walking: false,
@@ -660,6 +665,7 @@ impl Giant {
             walk_remainder: Vector3::ZERO,
             sit: None,
             sit_in: 0.0,
+            sit_cooldown: 0.0,
             pinned_by: None,
             pin_tick: 0.0,
             visual_wait: 0,
@@ -1494,6 +1500,7 @@ impl HarborRound {
     ) {
         let mut giant = actor.body.clone();
         actor.sit_in = (actor.sit_in - dt).max(0.0);
+        actor.sit_cooldown = (actor.sit_cooldown - dt).max(0.0);
         let can_demolish = self.can_demolish(actor);
         let can_crush = self.can_crush_buildings(actor);
         self.sync_building_mask(&mut giant, can_crush);
@@ -2022,6 +2029,9 @@ impl HarborRound {
         actor.health_fraction = 1.0;
         actor.growth_limit = ceiling;
         actor.resize(scale, self.max_height);
+        // Keep the ladder in step with the new body: a deliberately shrunk giant would
+        // otherwise still carry the old tier's score and get yanked straight back up.
+        actor.progress.score = LADDER_SCORES[ladder_tier_index(actor.height(self.max_height))];
         self.sync_spawn_stage(slot);
     }
 
@@ -3671,7 +3681,6 @@ impl HarborRound {
     ) -> Vector3 {
         self.refresh_damage_targets(actor);
         actor.gaze_point = None;
-        actor.pivot_goal = None;
         if actor.human {
             // Humans only forage for coins. They cannot start a fight, so they never chase one,
             // but a projected footfall underfoot still outranks any coin.
@@ -3871,6 +3880,7 @@ impl HarborRound {
                 actor,
                 position,
                 actor.personality.destructiveness01() > 0.6,
+                speed,
             );
         }
         let mut chase_goal = None;
@@ -3938,15 +3948,9 @@ impl HarborRound {
                     left_shoe,
                     offset.length() <= lead_range,
                 );
-                let approach = horizontal(goal - position);
-                let turn_heading = approach.normalized_or_zero();
-                let alignment = heading.dot(turn_heading).clamp(-1.0, 1.0);
-                let turn_radius = speed * giant_arc_speed_multiplier(alignment)
-                    / (giant_yaw_rate(scale) * steering_pace(self.settings.giant_speed));
-                if visible && !approaching && ai::needs_close_pivot(approach, heading, turn_radius) {
-                    *hold_heading = Some(turn_heading);
-                    return Vector3::ZERO;
-                }
+                // No standstill pivot: the body keeps striding and the yaw controller
+                // sweeps it along the forward arc instead of turning on the spot. A
+                // target that never closes is traded for a fresh goal by the cure below.
                 // Circling cure: a rival kept at arm's length for seconds without the
                 // gap closing is traded for a fresh forward goal instead.
                 if actor.watch_goal(target.body.instance_id().to_i64(), offset.length(), dt) {
@@ -3963,16 +3967,9 @@ impl HarborRound {
             }
         }
         if forage_for_coin || (!can_demolish && chase_goal.is_none()) {
-            let direction = self.forage(actor, speed, dt);
-            // A coin goal committed this frame: pivot in place when a forward
-            // arc cannot reach it instead of circling the coin forever.
-            if let Some(goal) = actor.pivot_goal.take()
-                && let Some(hold) = self.pivot_heading(actor, goal, speed)
-            {
-                *hold_heading = Some(hold);
-                return Vector3::ZERO;
-            }
-            return direction;
+            // Foraged goals are picked in the forward arc, so the walk never has to
+            // stop and spin towards a coin that sits behind the shoulders.
+            return self.forage(actor, speed, dt);
         }
         if !can_demolish
             && let Some(goal) = chase_goal
@@ -4005,12 +4002,6 @@ impl HarborRound {
                 // Approach and face the nearest intact facade for Punch / GrabCrush / SitCrush.
                 actor.approach_watch = None;
                 return horizontal(goal - position).normalized_or_zero();
-            }
-            // A goal inside the minimum turn radius at a wide angle gets a
-            // standing pivot, not another circling arc around the block.
-            if let Some(hold) = self.pivot_heading(actor, goal, speed) {
-                *hold_heading = Some(hold);
-                return Vector3::ZERO;
             }
             // Demolition that never closes in (fenced off, wrong side of a wall)
             // is traded for a fresh forward goal after a few stuck seconds.
@@ -4060,10 +4051,6 @@ impl HarborRound {
             && (!roam_crush
                 || self.clear_ground_path(position, goal, GIANT_RADIUS * scale, roam_crush))
         {
-            if let Some(hold) = self.pivot_heading(actor, goal, speed) {
-                *hold_heading = Some(hold);
-                return Vector3::ZERO;
-            }
             return horizontal(goal - position).normalized_or_zero();
         }
 
@@ -4095,31 +4082,6 @@ impl HarborRound {
             [] => goal,
         };
         horizontal(next - position).normalized_or_zero()
-    }
-
-    /// Heading for an in-place pivot when a forward arc cannot reach the goal:
-    /// a wide deflection angle whose distance sits inside the minimum turn
-    /// radius. Giants that keep stepping along the arc only ever circle the
-    /// prize, so they stop, turn square and then set out. None means the arc
-    /// reaches the goal and normal steering should continue.
-    fn pivot_heading(&self, actor: &Giant, goal: Vector3, speed: f32) -> Option<Vector3> {
-        if actor.human {
-            return None;
-        }
-        let position = actor.body.get_global_position();
-        let approach = horizontal(goal - position);
-        if approach.length_squared() < 0.0001 {
-            return None;
-        }
-        let heading = Vector3::FORWARD.rotated(Vector3::UP, actor.body.get_rotation().y);
-        let turn_heading = approach.normalized_or_zero();
-        let alignment = heading.dot(turn_heading).clamp(-1.0, 1.0);
-        if alignment >= 0.65 {
-            return None;
-        }
-        let turn_radius = speed * giant_arc_speed_multiplier(alignment)
-            / (giant_yaw_rate(actor.scale) * steering_pace(self.settings.giant_speed));
-        ai::needs_close_pivot(approach, heading, turn_radius).then_some(turn_heading)
     }
 
     /// Scores the five intents 0–100 and keeps the current one with a +13
@@ -4457,58 +4419,102 @@ impl HarborRound {
         }
     }
 
-    fn choose_building(&self, actor: &mut Giant, position: Vector3, prefer_tall: bool) {
+    /// Picks the next block to demolish. Giants never stop to turn any more, so a
+    /// pick has to sit inside the forward arc and far enough out that the walking
+    /// yaw controller can swing onto it mid-stride; blocks behind the shoulders are
+    /// only used when the forward arc holds nothing standing at all.
+    fn choose_building(
+        &self,
+        actor: &mut Giant,
+        position: Vector3,
+        prefer_tall: bool,
+        speed: f32,
+    ) {
         if actor.building_target.is_some() {
             return;
         }
-        let distance = |index: usize| {
-            horizontal(closest_surface_point(self.targets[index].footprint, position) - position)
-                .length_squared()
-        };
         let standing = |index: usize| {
             let target = &self.targets[index];
             target.footprint.building && target.integrity.blocks()
         };
+        let height = |index: usize| self.targets[index].footprint.size.y;
+        // The local search follows the body: a 25 m giant looks 48 m out, a 250 m
+        // one scans its whole block, so the forward arc never comes up empty just
+        // because the giant outgrew the fixed radius.
+        let local_range = (GIANT_RADIUS * actor.scale * 6.0).clamp(48.0, 140.0);
+        let fresh = |index: usize| !actor.memory.is_abandoned(Giant::building_watch_id(index));
+        let forward = Vector3::FORWARD.rotated(Vector3::UP, actor.body.get_rotation().y);
+        // One geometry pass per candidate: (index, ground distance, forward cosine).
+        let metric = |index: usize| {
+            let offset = horizontal(
+                closest_surface_point(self.targets[index].footprint, position) - position,
+            );
+            (offset.length(), offset.normalized_or_zero().dot(forward))
+        };
+        let mut seen: Vec<bool> = vec![false; self.targets.len()];
+        let mut scored: Vec<(usize, f32, f32)> = Vec::new();
+        let local: Vec<usize> = self
+            .target_grid
+            .near(position, local_range)
+            .filter(|&index| standing(index) && fresh(index))
+            .collect();
+        for index in local.iter().copied().chain(0..self.targets.len()) {
+            if seen[index] || !standing(index) || !fresh(index) {
+                continue;
+            }
+            seen[index] = true;
+            let (distance, facing) = metric(index);
+            scored.push((index, distance, facing));
+        }
+        // Distance floor: a block inside the walking-arc radius would need a
+        // standstill pivot to line up with, so the giant strides past it and picks
+        // the next one down the arc instead.
+        let min_reach = (speed
+            / (giant_yaw_rate(actor.scale) * steering_pace(self.settings.giant_speed)).max(0.05)
+            * 0.9)
+            .clamp(6.0, 30.0);
         // Everyone picks the nearest standing block; destructive personalities
         // break toward the tallest landmark, but only within a short walk of
         // the nearest building so the pick never turns into a cross-city hike.
-        let height = |index: usize| self.targets[index].footprint.size.y;
-        let pick = |pool: &[usize]| -> Option<usize> {
-            let nearest = pool.iter().map(|&i| distance(i)).fold(f32::INFINITY, f32::min);
+        let pick = |pool: &[(usize, f32, f32)]| -> Option<usize> {
+            let nearest = pool.iter().map(|&(_, distance, _)| distance).fold(f32::INFINITY, f32::min);
             if prefer_tall {
-                // Destructive personalities lean toward the tallest nearby
-                // landmark, but only among buildings that are effectively
-                // side by side with the nearest one — a clear nearest pick is
-                // never traded for a distant tower.
+                let tallest = pool
+                    .iter()
+                    .map(|&(index, _, _)| height(index))
+                    .fold(0.0_f32, f32::max);
                 pool.iter()
-                    .filter(|&&i| distance(i).sqrt() <= nearest.sqrt() + 6.0)
-                    .filter(|&&i| height(i) >= pool.iter().map(|&j| height(j)).fold(0.0_f32, f32::max) - 1e-4)
-                    .max_by(|&&a, &&b| {
-                        height(a)
-                            .total_cmp(&height(b))
-                            .then_with(|| distance(a).total_cmp(&distance(b)))
+                    .filter(|&&(_, distance, _)| distance <= nearest + 6.0)
+                    .filter(|&&(index, _, _)| height(index) >= tallest - 1e-4)
+                    .max_by(|&&(a, da, _), &&(b, db, _)| {
+                        height(a).total_cmp(&height(b)).then_with(|| db.total_cmp(&da))
                     })
-                    .copied()
+                    .map(|&(index, _, _)| index)
             } else {
                 pool.iter()
-                    .min_by(|&&a, &&b| {
-                        distance(a).total_cmp(&distance(b)).then(a.cmp(&b))
-                    })
-                    .copied()
+                    .min_by(|&&(a, da, _), &&(b, db, _)| da.total_cmp(&db).then(a.cmp(&b)))
+                    .map(|&(index, _, _)| index)
             }
         };
-        let local_range = 48.0;
-        let fresh = |index: usize| !actor.memory.is_abandoned(Giant::building_watch_id(index));
-        let local_pool: Vec<usize> = self
-            .target_grid
-            .near(position, local_range)
-            .filter(|&i| standing(i) && fresh(i) && distance(i) <= local_range * local_range)
-            .collect();
-        let global_pool: Vec<usize> = (0..self.targets.len())
-            .filter(|&i| standing(i) && fresh(i))
-            .collect();
-        actor.building_target =
-            pick(&local_pool).or_else(|| pick(&global_pool));
+        let select = |front_only: bool, far: bool, local_only: bool| -> Option<usize> {
+            let mut pool: Vec<(usize, f32, f32)> = scored
+                .iter()
+                .copied()
+                .filter(|&(_, distance, facing)| {
+                    (!front_only || facing >= FORWARD_SECTOR_DOT)
+                        && (!far || distance >= min_reach)
+                        && (!local_only || distance <= local_range)
+                })
+                .collect();
+            pool.sort_unstable_by_key(|&(index, _, _)| index);
+            pick(&pool)
+        };
+        actor.building_target = select(true, true, true)
+            .or_else(|| select(true, false, true))
+            .or_else(|| select(true, true, false))
+            .or_else(|| select(true, false, false))
+            .or_else(|| select(false, false, true))
+            .or_else(|| select(false, false, false));
         if actor.building_target.is_some() {
             actor.replan_in = 0.0;
         }
@@ -4522,7 +4528,7 @@ impl HarborRound {
         let span = (radius * 4.0).max(speed * 8.0).clamp(0.5, 320.0);
         let stale = actor.roam_goal.is_none_or(|goal| {
             let distance = horizontal(goal - position).length();
-            distance < span * 0.35 || distance > span * 2.5
+            distance < span * 0.55 || distance > span * 2.5
         });
         if stale {
             let roam_without_scenery = !self.ai_attacks_scenery(actor);
@@ -4534,26 +4540,28 @@ impl HarborRound {
                 goal.x.abs() < limit && goal.z < limit && goal.z > z_low
             };
             actor.replan_in = 0.0;
-            // Prefer forward-sector patrol goals (+/- ~68 deg) when moving freely in open space
-            // so roaming giants follow natural continuous arcs instead of reversing 180 deg.
-            // If currently blocked by a wall, search all directions immediately to turn clear.
+            // Patrol goals sit inside the forward arc (>= ~60 deg either side) and at
+            // least most of a span away, so a roaming giant always has a full stride
+            // ahead of it: it never stops, never reverses 180 deg and never shuffles
+            // towards a point just under its chin. If a wall blocks the arc, the wider
+            // fan below turns it clear.
             let prefer_forward = !actor.body.is_on_wall();
             actor.roam_goal = if prefer_forward {
                 (0..6)
                     .find_map(|_| {
-                        let goal = self.random_spawn(position, span * 0.6, span * 1.8)?;
+                        let goal = self.random_spawn(position, span * 0.9, span * 1.9)?;
                         let dir = horizontal(goal - position).normalized_or_zero();
-                        (forward.dot(dir) >= 0.36
+                        (forward.dot(dir) >= FORWARD_SECTOR_DOT
                             && self.clear_ground_path(position, goal, radius, roam_crush))
                         .then_some(goal)
                     })
                     .or_else(|| {
                         (0..10).find_map(|_| {
-                            let angle = random_range(-1.18, 1.18);
+                            let angle = random_range(-0.96, 0.96);
                             let goal = position
                                 + forward.rotated(Vector3::UP, angle)
                                     * span
-                                    * random_range(0.6, 1.4);
+                                    * random_range(0.9, 1.6);
                             (inside_wall(goal)
                                 && self.clear_ground_path(position, goal, radius, roam_crush))
                             .then_some(goal)

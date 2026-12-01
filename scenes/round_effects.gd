@@ -4,6 +4,8 @@ const DistrictExpansion := preload("res://scenes/district_expansion.gd")
 const TEAL := Color("#69fbd6")
 const AMBER := Color("#ffa64c")
 const DUST := Color("#c7a47d")
+## Darker tan for the ground shock ring, so the wave still reads on pale pavement.
+const SHOCK := Color("#a8855f")
 const SPLASH := Color("#e4f5fb")
 const IMPACT_DRAW_DISTANCE := 175.0
 ## Footfall effects must keep up with the body: at 500 m the old flat 175 m cap
@@ -363,29 +365,57 @@ func _water_splash(center: Vector3, yaw: float, half_extents: Vector2, height: f
 	splash.global_position = Vector3(center.x, DistrictExpansion.WATER_Y + 0.05, center.z)
 	splash.global_rotation.y = yaw
 	var base_r := maxf(half_extents.x, half_extents.y) * 0.95
-	var ring := _ring(splash, base_r, maxf(0.18, base_r * 0.10), Color(SPLASH, 0.78))
-	var ring_mat := ring.material_override as StandardMaterial3D
 	var tween := splash.create_tween().set_parallel().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
-	tween.tween_property(ring, "scale", Vector3(2.4, 1.0, 2.4), 0.55).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	tween.tween_property(ring_mat, "albedo_color:a", 0.0, 0.55)
-	var size := clampf(maxf(height * 0.042, base_r * 0.18), 0.10,
-			maxf(7.5, base_r * 0.70))
-	for i in 6:
-		var angle := float(i) * TAU / 6.0 + _rng.randf_range(-0.25, 0.25)
+	# Two concentric wave crests: the leading one races out, the trailing one keeps
+	# the river reading as disturbed long after the shoe has gone.
+	var ring := _ring(splash, base_r, maxf(0.18, base_r * 0.10), Color(SPLASH, 0.85))
+	var ring_mat := ring.material_override as StandardMaterial3D
+	tween.tween_property(ring, "scale", Vector3(3.1, 1.0, 3.1), 0.62).set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)
+	tween.tween_property(ring_mat, "albedo_color:a", 0.0, 0.62)
+	var crest := _ring(splash, base_r * 0.62, maxf(0.10, base_r * 0.055), Color(SPLASH, 0.6))
+	var crest_mat := crest.material_override as StandardMaterial3D
+	tween.tween_property(crest, "scale", Vector3(2.3, 1.0, 2.3), 0.9).set_delay(0.10).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.tween_property(crest_mat, "albedo_color:a", 0.0, 0.9).set_delay(0.10)
+	var size := clampf(maxf(height * 0.055, base_r * 0.22), 0.10,
+			maxf(10.0, base_r * 0.85))
+	# Radial fan: twelve puffs thrown out low and fast, then three tall plume jets that
+	# carry the column the old six-puff splash never had.
+	for i in 12:
+		var angle := float(i) * TAU / 12.0 + _rng.randf_range(-0.18, 0.18)
 		var direction := Vector3(cos(angle), 0.0, sin(angle))
 		var puff := MeshInstance3D.new()
 		puff.mesh = _dust_quad
 		puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		puff.material_override = _splash_material.duplicate()
+		var mat := _splash_material.duplicate() as StandardMaterial3D
+		mat.albedo_color = Color(SPLASH, _rng.randf_range(0.6, 0.82))
+		puff.material_override = mat
 		puff.scale = Vector3(size * 0.85, size * _rng.randf_range(0.55, 0.95), 1.0)
 		puff.position = Vector3(direction.x * half_extents.x * 0.7, size * 0.2,
 				direction.z * half_extents.y * 0.7)
 		splash.add_child(puff)
-		var end := puff.position + direction * size * _rng.randf_range(0.9, 1.6) + Vector3.UP * size * _rng.randf_range(0.8, 1.5)
-		var lifetime := _rng.randf_range(0.42, 0.62)
-		tween.tween_property(puff, "position", end, lifetime).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		tween.tween_property(puff, "scale", puff.scale * 1.9, lifetime)
+		var end := puff.position + direction * size * _rng.randf_range(1.4, 2.5) + Vector3.UP * size * _rng.randf_range(1.1, 2.0)
+		var lifetime := _rng.randf_range(0.55, 0.85)
+		tween.tween_property(puff, "position", end, lifetime).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tween.tween_property(puff, "scale", puff.scale * 2.5, lifetime)
 		tween.tween_property(puff.material_override, "albedo_color:a", 0.0, lifetime).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	for i in 3:
+		var angle := float(i) * TAU / 3.0 + 0.5
+		var direction := Vector3(cos(angle), 0.0, sin(angle)) * half_extents.length() * 0.16
+		var jet := MeshInstance3D.new()
+		jet.mesh = _dust_quad
+		jet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var jet_mat := _splash_material.duplicate() as StandardMaterial3D
+		jet_mat.albedo_color = Color(SPLASH, 0.9)
+		jet.material_override = jet_mat
+		jet.scale = Vector3(size * 0.55, size * 0.9, 1.0)
+		jet.position = Vector3(direction.x, size * 0.3, direction.z)
+		splash.add_child(jet)
+		var rise := _rng.randf_range(0.7, 1.0)
+		tween.tween_property(jet, "position",
+				jet.position + direction * size * 0.8 + Vector3.UP * size * _rng.randf_range(2.6, 4.2),
+				rise).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tween.tween_property(jet, "scale", jet.scale * Vector3(2.1, 1.6, 1.0), rise)
+		tween.tween_property(jet_mat, "albedo_color:a", 0.0, rise).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	tween.chain().tween_callback(splash.queue_free)
 
 
@@ -400,27 +430,98 @@ func _footfall_dust(center: Vector3, yaw: float, half_extents: Vector2, height: 
 	burst.global_position = center
 	burst.global_rotation.y = yaw
 	var tween := burst.create_tween().set_parallel().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
-	# The cap rides the foot as well: a 500 m sole is ~37 m across, so the old flat
-	# 9 m ceiling shrank its dust into a smudge. Small giants keep the same look.
+	# The cap rides the foot as well: a 500 m sole is ~37 m across, so a flat 9 m
+	# ceiling shrank its dust into a smudge. Small giants keep the same look.
 	var sole := maxf(half_extents.x, half_extents.y)
-	var size := clampf(maxf(height * 0.046, sole * 0.30), 0.08, maxf(9.0, sole * 1.1))
-	for i in 6:
-		var angle := float(i) * TAU / 6.0 + _rng.randf_range(-0.25, 0.25)
+	# Dust body: tall enough to reach a giant's knee and wide enough to be read from
+	# the third-person arm, so a 100-500 m step lands like a dropped building.
+	var size := clampf(maxf(height * 0.075, sole * 0.42), 0.08, maxf(13.0, sole * 1.25))
+	# 1) Ground shock ring: a flat pressure wave that races out from under the sole.
+	# This is what makes a heavy step read as weight instead of a puff of smoke.
+	var ring_radius := maxf(sole * 1.15, size * 0.6)
+	var wave := _ring(burst, ring_radius, maxf(0.09, ring_radius * 0.13), Color(SHOCK, 0.95))
+	var wave_mat := wave.material_override as StandardMaterial3D
+	var wave_time := 0.36 + 0.26 * clampf(size / 22.0, 0.0, 1.0)
+	tween.tween_property(wave, "scale", Vector3(4.2, 1.0, 4.2), wave_time) \
+			.set_trans(Tween.TRANS_QUART).set_ease(Tween.EASE_OUT)
+	tween.tween_property(wave_mat, "albedo_color:a", 0.0, wave_time)
+	var chase := _ring(burst, ring_radius * 0.55, maxf(0.06, ring_radius * 0.07), Color(SHOCK, 0.7))
+	var chase_mat := chase.material_override as StandardMaterial3D
+	var chase_time := wave_time * 1.7
+	tween.tween_property(chase, "scale", Vector3(2.7, 1.0, 2.7), chase_time) \
+			.set_delay(wave_time * 0.3).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tween.tween_property(chase_mat, "albedo_color:a", 0.0, chase_time).set_delay(wave_time * 0.3)
+	# 2) Skirt: puffs thrown flat and fast along the ground, the dust that rolls out
+	# from under the shoe.
+	for i in 10:
+		var angle := float(i) * TAU / 10.0 + _rng.randf_range(-0.16, 0.16)
 		var direction := Vector3(cos(angle), 0.0, sin(angle))
-		var puff := MeshInstance3D.new()
-		puff.mesh = _dust_quad
-		puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		puff.material_override = _dust_material.duplicate()
-		puff.scale = Vector3(size, size * _rng.randf_range(0.38, 0.58), 1.0)
-		puff.position = Vector3(direction.x * half_extents.x * 0.78, size * 0.17,
-				direction.z * half_extents.y * 0.78)
-		burst.add_child(puff)
-		var end := puff.position + direction * size * _rng.randf_range(1.20, 2.20) + Vector3.UP * size * 0.5
-		var lifetime := _rng.randf_range(0.57, 0.86)
+		var puff := _dust_puff(burst, Vector3(direction.x * half_extents.x * 0.86, size * 0.1,
+				direction.z * half_extents.y * 0.86), Vector3(size, size * _rng.randf_range(0.3, 0.46), 1.0), 0.82)
+		var end := puff.position + direction * size * _rng.randf_range(2.4, 3.9) + Vector3.UP * size * 0.45
+		var lifetime := _rng.randf_range(0.78, 1.08)
 		tween.tween_property(puff, "position", end, lifetime).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-		tween.tween_property(puff, "scale", puff.scale * 2.6, lifetime)
+		tween.tween_property(puff, "scale", puff.scale * 3.2, lifetime)
 		tween.tween_property(puff.material_override, "albedo_color:a", 0.0, lifetime).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	# 3) Column: a taller, denser multi-layer cloud that keeps hanging in the air
+	# after the ring has gone, so every step leaves a body-sized plume.
+	for i in 10:
+		var angle := float(i) * TAU / 10.0 + 0.37 + _rng.randf_range(-0.2, 0.2)
+		var direction := Vector3(cos(angle), 0.0, sin(angle))
+		var puff := _dust_puff(burst, Vector3(direction.x * half_extents.x * 0.45,
+				size * _rng.randf_range(0.25, 0.5), direction.z * half_extents.y * 0.45),
+				Vector3(size * 0.95, size * _rng.randf_range(0.55, 0.9), 1.0), 0.88)
+		var end := puff.position + direction * size * _rng.randf_range(1.0, 2.1) \
+				+ Vector3.UP * size * _rng.randf_range(1.8, 3.2)
+		var lifetime := _rng.randf_range(1.3, 1.8)
+		tween.tween_property(puff, "position", end, lifetime).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		tween.tween_property(puff, "scale", puff.scale * 3.6, lifetime)
+		tween.tween_property(puff.material_override, "albedo_color:a", 0.0, lifetime).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	# 4) Chips: rubble kicked out of the sole print, thrown out and up on a real arc.
+	_place_rubble_chips(burst, half_extents, height, size)
 	tween.chain().tween_callback(burst.queue_free)
+
+
+## One billboard dust puff with its own material copy so its alpha can fade alone.
+func _dust_puff(at: Node3D, position: Vector3, puff_scale: Vector3, opacity: float) -> MeshInstance3D:
+	var puff := MeshInstance3D.new()
+	puff.mesh = _dust_quad
+	puff.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var material := _dust_material.duplicate() as StandardMaterial3D
+	material.albedo_color = Color(DUST, opacity)
+	puff.material_override = material
+	puff.scale = puff_scale
+	puff.position = position
+	at.add_child(puff)
+	return puff
+
+
+## Rubble chips thrown out of the print: each one gets its own tween so it can fly
+## out, peak and fall back instead of sliding along a straight line. Chip size and
+## throw distance follow the sole, so a 500 m shoe kicks boulders, not gravel.
+func _place_rubble_chips(at: Node3D, half_extents: Vector2, height: float, size: float) -> void:
+	if _pebble_mesh == null:
+		_pebble_mesh = _build_pebble_mesh()
+	var unit := clampf(minf(half_extents.x, half_extents.y) * 0.22, 0.15, maxf(3.4, height * 0.008))
+	for i in 11:
+		var angle := float(i) * TAU / 11.0 + _rng.randf_range(-0.3, 0.3)
+		var direction := Vector3(cos(angle), 0.0, sin(angle))
+		var chip := _mesh(at, _pebble_mesh,
+				Vector3(direction.x * half_extents.x * 0.7, unit * 0.4, direction.z * half_extents.y * 0.7),
+				PEBBLE_COLORS[i % PEBBLE_COLORS.size()])
+		var spin := Vector3(_rng.randf_range(2.0, 7.0), _rng.randf_range(2.0, 7.0), _rng.randf_range(2.0, 7.0))
+		chip.scale = Vector3.ONE * unit * _rng.randf_range(0.7, 1.5)
+		chip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var throw_out := size * _rng.randf_range(1.2, 2.6)
+		var apex := chip.position + direction * throw_out * 0.55 + Vector3.UP * size * _rng.randf_range(0.45, 1.05)
+		var landing := chip.position + direction * throw_out + Vector3.DOWN * size * 0.02
+		var rise := _rng.randf_range(0.16, 0.30)
+		var fall := _rng.randf_range(0.28, 0.5)
+		var chip_tween := chip.create_tween().set_process_mode(Tween.TWEEN_PROCESS_PHYSICS)
+		chip_tween.tween_property(chip, "position", apex, rise).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		chip_tween.tween_property(chip, "position", landing, fall).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		chip_tween.parallel().tween_property(chip, "rotation", spin, rise + fall)
+		chip_tween.tween_callback(chip.queue_free)
 
 
 func _create_dust_material() -> void:

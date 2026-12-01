@@ -20,6 +20,10 @@ pub const GROWTH_CRUSH_HEIGHT: f32 = 40.0;
 pub const GROWTH_TRANSFORM_COINS: f32 = 10.0;
 // Divisible by every hit count from one through nine, including mixed-size hits.
 pub const GROWTH_BUILDING_INTEGRITY: f32 = 2520.0;
+/// Seconds a giant has to walk on after any sit before it may drop into the
+/// idle sit again. The old brain rolled `sit_idle_chance` every second with no
+/// brake, so a maxed-out giant sat down over and over in the same spot.
+pub const SIT_IDLE_COOLDOWN: f32 = 60.0;
 pub const BUILDING_LAYER: u32 = 8;
 pub const RUBBLE_LAYER: u32 = 16;
 /// Fixed harbour footprint: 1,418 m wide (X) × 2,836 m deep (Z) — a 10 × 20 cm
@@ -69,7 +73,10 @@ pub const LADDER_HEIGHTS: [f32; 5] = [
     250.0,
     GIANT_DEFAULT_MAX_HEIGHT,
 ];
-pub const LADDER_SCORES: [f32; 5] = [0.0, GROWTH_TRANSFORM_COINS, 35.0, 90.0, 190.0];
+/// Each giant tier costs about 35 demolished blocks at the default 1.0 rate
+/// (10 → 45 → 80 → 115 points), so a tier arrives in a couple of blocks' worth of
+/// walking instead of after half the city has been flattened.
+pub const LADDER_SCORES: [f32; 5] = [0.0, GROWTH_TRANSFORM_COINS, 45.0, 80.0, 115.0];
 /// Defeating a giant pays the victim's tier award; victims below the first giant
 /// tier (fresh brawl spawns, growth-mode humans) still pay the smallest purse.
 pub const LADDER_KILL_AWARDS: [f32; 5] = [5.0, 10.0, 25.0, 50.0, 100.0];
@@ -306,6 +313,20 @@ mod tests {
     }
 
     #[test]
+    fn ladder_tier_gaps_take_a_couple_of_dozen_blocks() {
+        // At the default 1.0 building rate every demolished block pays one point, so a
+        // gap of 25-40 points is 25-40 blocks: one tier per block, not one tier per city.
+        let gaps: Vec<f32> = LADDER_SCORES.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert_eq!(gaps.len(), 4);
+        assert_eq!(gaps[0], GROWTH_TRANSFORM_COINS);
+        for gap in &gaps[1..] {
+            assert!(*gap >= 25.0 && *gap <= 40.0, "tier gap {gap} is outside the 25-40 block band");
+        }
+        // The full ladder therefore costs well under 120 blocks instead of the old 190.
+        assert!(LADDER_SCORES[4] <= 120.0);
+    }
+
+    #[test]
     fn ladder_tiers_cover_heights_scores_and_awards() {
         for (index, step) in LADDER_HEIGHTS.iter().enumerate() {
             assert_eq!(ladder_tier_index(*step), index);
@@ -317,7 +338,7 @@ mod tests {
         assert_eq!(next_ladder_tier(25.2, GIANT_DEFAULT_MAX_HEIGHT), Some((LADDER_SCORES[1], GROWTH_CRUSH_HEIGHT)));
         assert_eq!(
             next_ladder_tier(GROWTH_CRUSH_HEIGHT, GIANT_DEFAULT_MAX_HEIGHT),
-            Some((35.0, 100.0))
+            Some((45.0, 100.0))
         );
         // The top tier and unreachable steps report no next tier.
         assert_eq!(next_ladder_tier(GIANT_DEFAULT_MAX_HEIGHT, GIANT_DEFAULT_MAX_HEIGHT), None);
